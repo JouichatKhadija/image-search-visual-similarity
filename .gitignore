@@ -1,0 +1,29 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local datasets; keep the directory structure in version control.
+data/reference/*
+!data/reference/.gitkeep
+data/queries/*
+!data/queries/.gitkeep
+
+# Generated feature caches and temporary files.
+.cache/
+cache/
+data/cache/
+*.cache
+*.tmp
+*.temp
+*.swp
+*~
+
+# Build and operating-system artifacts.
+build/
+dist/
+*.egg-info/
+.DS_Store
+Thumbs.db
