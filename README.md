@@ -4,12 +4,6 @@ An academic Computer Vision project to develop and evaluate a local content-base
 image retrieval (CBIR) application. The intended system searches a reference
 collection by visual descriptors, rather than filenames or text labels.
 
-> **Project status:** This repository currently contains the initial project
-> scaffold and documentation only. Retrieval algorithms, the Streamlit
-> application, evaluation workflows, and automated tests have not yet been
-> implemented. The commands below document the planned workflow; the application
-> run command will work after its entry point is implemented.
-
 ## Objectives
 
 - Develop two explainable, classical visual retrieval modes.
@@ -173,6 +167,6 @@ automated test cases to execute.
 
 ## Contributors
 
-- Nisrine Amroug
 - Khadija Jouichat
+- Nisrine Amroug
 - Lina Moussaoui
