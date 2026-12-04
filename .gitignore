@@ -6,6 +6,8 @@ __pycache__/
 .ruff_cache/
 
 # Local datasets; keep the directory structure in version control.
+/caltech-101/
+/caltech-101*.zip
 data/reference/*
 !data/reference/.gitkeep
 data/queries/*
