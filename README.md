@@ -35,6 +35,30 @@ collection by visual descriptors, rather than filenames or text labels.
 Color retrieval, ranking, and the interface remain planned. Shape retrieval
 has an exploratory label-based evaluation; results and known limitations are
 recorded in [docs/IMPLEMENTATION_HANDOFF.md](./docs/IMPLEMENTATION_HANDOFF.md).
+Color and shape extraction, similarity, ranking, evaluation, and the interface
+remain planned work. The shared input, preprocessing, and descriptor-cache
+modules are implemented; no dataset or retrieval parameters are bundled.
+
+## Implemented shared pipeline
+
+- `load_reference_images()` recursively indexes JPG, JPEG, and PNG files and
+  returns stable relative IDs and optional category labels. It does not keep
+  image pixels in memory, so a large reference set can be processed one image
+  at a time.
+- `load_reference_image()` decodes a reference on demand and logs unreadable
+  files before skipping them. `load_query_image()` raises a clear validation
+  error for an invalid query. Empty or missing reference directories raise a
+  `DatasetError`.
+- `preprocess_image()` preserves aspect ratio and downsizes images to a
+  maximum dimension of 512 pixels without upscaling. `prepare_color_image()`
+  and `prepare_shape_image()` convert the preprocessed BGR image to HSV and
+  grayscale respectively. Pass query and reference images through the same
+  functions and settings.
+- `FeatureCache.get_or_compute()` stores numeric descriptor vectors in
+  `.cache/<feature_name>.npz`. It reuses them only when the image IDs, file
+  sizes, modification times, feature name, and extraction parameters match.
+  Cache writes are atomic; returning `None` from an extractor marks a missing
+  descriptor (for example, an image with no usable shape).
 
 ## Technologies
 
@@ -56,6 +80,7 @@ image-search-visual-similarity/
 ├── scripts/
 │   ├── evaluate_shape_retrieval.py # Reproducible shape evaluation
 │   └── prepare_caltech101.py       # Reproducible local dataset split
+│   └── prepare_caltech101.py      # Reproducible local dataset split
 ├── docs/
 │   ├── DATASET_HANDOFF.md
 │   ├── IMPLEMENTATION_HANDOFF.md
@@ -73,6 +98,13 @@ image-search-visual-similarity/
 │       ├── ranking.py             # Planned sorting and Top-K selection
 │       ├── shape_features.py      # Foreground, Hu and Fourier descriptors
 │       ├── shape_similarity.py    # Reference-standardized shape distance
+│       ├── data.py                # Reference indexing and image loading
+│       ├── evaluation.py          # Planned retrieval evaluation support
+│       ├── feature_cache.py       # Reference descriptor cache
+│       ├── preprocessing.py       # Shared image preparation
+│       ├── ranking.py             # Planned sorting and Top-K selection
+│       ├── shape_features.py      # Planned contour and Hu descriptor
+│       ├── shape_similarity.py    # Planned shape descriptor comparison
 │       └── validation.py          # Input validation
 ├── tests/
 │   ├── test_color_features.py
@@ -165,6 +197,34 @@ uv run python scripts/prepare_caltech101.py
 If the extracted category directory is elsewhere, provide its path with
 `--source`. The output directories must be empty except for `.gitkeep`. No
 dataset files are included in Git.
+The extracted Caltech-101 dataset is kept in `caltech-101/`; its
+`101_ObjectCategories/` folder contains 102 image folders (including
+`BACKGROUND_Google`) and 9,144 JPGs. The separate `Annotations/` data is kept
+with the source and is not loaded as reference imagery.
+
+For teammates or coding agents who need to prepare the local data from the ZIP,
+follow the [dataset handoff guide](./docs/DATASET_HANDOFF.md).
+
+From the repository root, prepare the local query/reference split with:
+
+```powershell
+uv run python scripts/prepare_caltech101.py
+```
+
+By default, the script selects five deterministic query images from every
+category folder (seed 42) and puts all remaining images in the reference set.
+This yields 510 queries and 8,634 references; every source image is copied to
+exactly one set. Category names are discovered from the folders, not
+hard-coded. Use `--queries-per-category` or `--seed` to change the split; the
+output directories must be empty except for `.gitkeep` files.
+
+The loader recursively scans `data/reference/`, so the extracted images can
+also be arranged manually as `data/reference/<category>/<image>`. Category
+labels are available for evaluation. Local dataset files are excluded from
+Git.
+
+Agree on the dataset and retrieval parameters as a team, then document the
+dataset source, split, and settings used for experiments.
 
 ## Running the application
 
@@ -191,6 +251,7 @@ reference and query split and does not change it.
 ## Running automated tests
 
 Run tests from the repository root with:
+Run the automated tests from the repository root with:
 
 ```powershell
 uv run pytest
@@ -200,3 +261,12 @@ Tests cover image validation/loading, preprocessing, feature caching, dataset
 split preparation, evaluation metrics, and shape feature/distance modules.
 Color retrieval, ranking, application integration, and complete end-to-end
 workflow tests remain to be implemented.
+The tests cover validation, data indexing and loading, preprocessing, and
+feature-cache reuse and refresh. Other retrieval modules will receive tests as
+they are implemented.
+
+## Contributors
+
+- Khadija Jouichat
+- Nisrine Amroug
+- Lina Moussaoui
