@@ -1,1 +1,123 @@
-"""Tests for shape feature extraction (to be implemented)."""
+"""Tests for contour-based Hu feature extraction."""
+
+import cv2
+import numpy as np
+import pytest
+
+from image_search.shape_features import (
+    FOURIER_HARMONIC_COUNT,
+    extract_shape_features,
+    extract_shape_features_from_bgr,
+    extract_shape_fourier_features_from_bgr,
+    prepare_shape_mask,
+    prepare_shape_mask_from_bgr,
+)
+
+
+def _rectangle_image(height: int, width: int) -> np.ndarray:
+    image = np.zeros((height, width), dtype=np.uint8)
+    cv2.rectangle(image, (width // 4, height // 4), (3 * width // 4, 3 * height // 4), 255, -1)
+    return image
+
+
+def test_prepare_shape_mask_uses_otsu_and_returns_binary_image():
+    image = _rectangle_image(80, 120)
+
+    mask = prepare_shape_mask(image)
+
+    assert mask.shape == image.shape
+    assert mask.dtype == np.uint8
+    assert set(np.unique(mask)) == {0, 255}
+
+
+def test_extract_shape_features_returns_finite_seven_value_hu_descriptor():
+    descriptor = extract_shape_features(_rectangle_image(80, 120))
+
+    assert descriptor is not None
+    assert descriptor.shape == (7,)
+    assert descriptor.dtype == np.float32
+    assert np.isfinite(descriptor).all()
+
+
+def test_border_color_mask_isolates_a_contrasting_center_object():
+    image = np.full((100, 140, 3), (190, 190, 190), dtype=np.uint8)
+    cv2.circle(image, (70, 50), 25, (20, 40, 220), -1)
+
+    mask = prepare_shape_mask_from_bgr(image)
+    descriptor = extract_shape_features_from_bgr(image)
+
+    assert mask is not None
+    assert mask[50, 70] == 255
+    assert mask[5, 5] == 0
+    assert descriptor is not None
+    assert descriptor.shape == (7,)
+    assert np.isfinite(descriptor).all()
+
+
+def test_color_shape_extraction_returns_none_for_uniform_images():
+    image = np.full((40, 60, 3), (100, 100, 100), dtype=np.uint8)
+
+    assert prepare_shape_mask_from_bgr(image) is None
+    assert extract_shape_features_from_bgr(image) is None
+
+
+def test_fourier_descriptor_is_rotation_and_translation_invariant():
+    image = np.full((180, 180, 3), (190, 190, 190), dtype=np.uint8)
+    polygon = np.array(
+        [[45, 50], [105, 38], [132, 85], [106, 132], [55, 119], [35, 83]],
+        dtype=np.int32,
+    )
+    cv2.fillPoly(image, [polygon], (20, 40, 220))
+    translated = cv2.warpAffine(
+        image,
+        np.array([[1, 0, 8], [0, 1, -6]], dtype=np.float32),
+        (180, 180),
+        borderValue=(190, 190, 190),
+    )
+
+    original_descriptor = extract_shape_fourier_features_from_bgr(image)
+    translated_descriptor = extract_shape_fourier_features_from_bgr(translated)
+    rotated_descriptor = extract_shape_fourier_features_from_bgr(
+        cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+    )
+
+    assert original_descriptor is not None
+    assert original_descriptor.shape == (FOURIER_HARMONIC_COUNT,)
+    assert np.isfinite(original_descriptor).all()
+    assert np.allclose(original_descriptor, translated_descriptor, atol=0.01)
+    assert np.allclose(original_descriptor, rotated_descriptor, atol=0.01)
+
+
+def test_fourier_descriptor_returns_none_for_uniform_images():
+    image = np.full((40, 60, 3), (100, 100, 100), dtype=np.uint8)
+
+    assert extract_shape_fourier_features_from_bgr(image) is None
+
+
+def test_extract_shape_features_is_stable_for_scaled_rectangle_shapes():
+    first = extract_shape_features(_rectangle_image(80, 120))
+    scaled = extract_shape_features(_rectangle_image(160, 240))
+
+    assert first is not None
+    assert scaled is not None
+    assert np.allclose(first, scaled, atol=0.1)
+
+
+def test_extract_shape_features_returns_none_when_no_reliable_contour_exists():
+    assert extract_shape_features(np.zeros((40, 40), dtype=np.uint8)) is None
+
+
+def test_shape_feature_extraction_rejects_invalid_grayscale_inputs():
+    with pytest.raises(ValueError, match="non-empty grayscale"):
+        extract_shape_features(np.zeros((10, 10, 3), dtype=np.uint8))
+    with pytest.raises(ValueError, match="uint8"):
+        prepare_shape_mask(np.zeros((10, 10), dtype=np.float32))
+
+
+def test_color_shape_extraction_rejects_invalid_inputs():
+    with pytest.raises(ValueError, match="three-channel BGR"):
+        extract_shape_features_from_bgr(np.zeros((10, 10), dtype=np.uint8))
+    with pytest.raises(ValueError, match="uint8"):
+        prepare_shape_mask_from_bgr(np.zeros((10, 10, 3), dtype=np.float32))
+    with pytest.raises(ValueError, match="three-channel BGR"):
+        extract_shape_fourier_features_from_bgr(np.zeros((10, 10), dtype=np.uint8))

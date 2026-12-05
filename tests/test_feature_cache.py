@@ -6,7 +6,11 @@ import pytest
 
 from image_search.data import ImageRecord, load_reference_image, load_reference_images
 from image_search.feature_cache import FeatureCache
-from image_search.preprocessing import prepare_color_image, preprocess_image
+from image_search.preprocessing import (
+    prepare_color_image,
+    preprocess_image,
+)
+from image_search.shape_features import extract_shape_features_from_bgr
 
 
 def _record(path, image_id="category/image.jpg"):
@@ -180,5 +184,49 @@ def test_reference_load_preprocess_and_cache_work_together(tmp_path):
 
     assert records[0].label == "airplanes"
     assert first[records[0].image_id].shape == (3,)
+    assert np.array_equal(first[records[0].image_id], second[records[0].image_id])
+    assert calls == [records[0].image_id]
+
+
+def test_shape_features_use_common_preprocessing_and_reference_cache(tmp_path):
+    reference_path = tmp_path / "references" / "objects" / "rectangle.png"
+    reference_path.parent.mkdir(parents=True)
+    pixels = np.zeros((120, 160, 3), dtype=np.uint8)
+    cv2.rectangle(pixels, (40, 30), (120, 90), (255, 255, 255), -1)
+    assert cv2.imwrite(str(reference_path), pixels)
+
+    records = load_reference_images(reference_path.parents[1])
+    cache = FeatureCache(tmp_path / "cache")
+    calls = []
+
+    def extract_shape(record):
+        image = load_reference_image(record)
+        assert image is not None
+        prepared = preprocess_image(image)
+        calls.append(record.image_id)
+        return extract_shape_features_from_bgr(prepared)
+
+    parameters = {
+        "max_dimension": 512,
+        "foreground": "border_median_lab_otsu_with_grayscale_otsu_fallback",
+        "border_fraction": 0.05,
+        "morphology": "close_3x3_2",
+        "descriptor": "signed_log_hu",
+    }
+    first = cache.get_or_compute(
+        records,
+        feature_name="shape",
+        parameters=parameters,
+        extractor=extract_shape,
+    )
+    second = cache.get_or_compute(
+        records,
+        feature_name="shape",
+        parameters=parameters,
+        extractor=extract_shape,
+    )
+
+    assert set(first) == {records[0].image_id}
+    assert first[records[0].image_id].shape == (7,)
     assert np.array_equal(first[records[0].image_id], second[records[0].image_id])
     assert calls == [records[0].image_id]
