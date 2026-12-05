@@ -1,1 +1,235 @@
-"""Contour-based shape feature extraction using Hu Moments."""
+"""Contour-based Hu-moment and Fourier shape feature extraction."""
+
+import cv2
+import numpy as np
+
+BORDER_FRACTION = 0.05
+MIN_FOREGROUND_AREA_FRACTION = 0.002
+MAX_FOREGROUND_AREA_FRACTION = 0.95
+MORPHOLOGY_KERNEL_SIZE = 3
+MORPHOLOGY_ITERATIONS = 2
+FOURIER_SAMPLE_COUNT = 128
+FOURIER_HARMONIC_COUNT = 16
+FOURIER_SIMPLIFICATION_FRACTION = 0.005
+
+
+def _validate_grayscale_image(image: np.ndarray) -> None:
+    if not isinstance(image, np.ndarray):
+        raise TypeError("Image must be a NumPy array")
+    if image.ndim != 2 or image.size == 0:
+        raise ValueError("Image must be a non-empty grayscale array")
+    if image.dtype != np.uint8:
+        raise ValueError("Image must use uint8 pixel values")
+
+
+def _validate_bgr_image(image: np.ndarray) -> None:
+    if not isinstance(image, np.ndarray):
+        raise TypeError("Image must be a NumPy array")
+    if image.ndim != 3 or image.shape[2] != 3 or image.size == 0:
+        raise ValueError("Image must be a non-empty three-channel BGR array")
+    if image.dtype != np.uint8:
+        raise ValueError("Image must use uint8 pixel values")
+
+
+def prepare_shape_mask(grayscale_image: np.ndarray) -> np.ndarray:
+    """Threshold a grayscale image with Otsu's method to produce a binary mask."""
+    _validate_grayscale_image(grayscale_image)
+    _, mask = cv2.threshold(
+        grayscale_image,
+        0,
+        255,
+        cv2.THRESH_BINARY | cv2.THRESH_OTSU,
+    )
+    return mask
+
+
+def prepare_shape_mask_from_bgr(color_image: np.ndarray) -> np.ndarray | None:
+    """Segment pixels that differ from the median LAB color at the image border.
+
+    Return ``None`` when the border-color estimate or resulting foreground
+    contour is unusable, allowing the extractor to fall back to grayscale Otsu.
+    """
+    _validate_bgr_image(color_image)
+    lab_image = cv2.cvtColor(color_image, cv2.COLOR_BGR2LAB)
+    height, width = lab_image.shape[:2]
+    border_width = max(1, round(min(height, width) * BORDER_FRACTION))
+    border_pixels = np.concatenate(
+        (
+            lab_image[:border_width].reshape(-1, 3),
+            lab_image[-border_width:].reshape(-1, 3),
+            lab_image[:, :border_width].reshape(-1, 3),
+            lab_image[:, -border_width:].reshape(-1, 3),
+        ),
+        axis=0,
+    )
+    background_color = np.median(border_pixels, axis=0).astype(np.float32)
+    color_distance = np.linalg.norm(
+        lab_image.astype(np.float32) - background_color,
+        axis=2,
+    )
+    distance_image = np.clip(np.round(color_distance), 0, 255).astype(np.uint8)
+    _, mask = cv2.threshold(
+        distance_image,
+        0,
+        255,
+        cv2.THRESH_BINARY | cv2.THRESH_OTSU,
+    )
+    if not np.any(mask):
+        return None
+
+    kernel_size = (MORPHOLOGY_KERNEL_SIZE, MORPHOLOGY_KERNEL_SIZE)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, kernel_size)
+    mask = cv2.morphologyEx(
+        mask,
+        cv2.MORPH_CLOSE,
+        kernel,
+        iterations=MORPHOLOGY_ITERATIONS,
+    )
+    contours, _ = cv2.findContours(
+        mask,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE,
+    )
+    if not contours:
+        return None
+    largest_contour = max(contours, key=cv2.contourArea)
+    area = cv2.contourArea(largest_contour)
+    image_area = height * width
+    if (
+        area < MIN_FOREGROUND_AREA_FRACTION * image_area
+        or area > MAX_FOREGROUND_AREA_FRACTION * image_area
+    ):
+        return None
+    return mask
+
+
+def _descriptor_from_mask(mask: np.ndarray) -> np.ndarray | None:
+    contours, _ = cv2.findContours(
+        mask,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE,
+    )
+    if not contours:
+        return None
+
+    contour = max(contours, key=cv2.contourArea)
+    if cv2.contourArea(contour) <= 0:
+        return None
+
+    moments = cv2.HuMoments(cv2.moments(contour)).reshape(-1)
+    if not np.isfinite(moments).all():
+        return None
+
+    descriptor = np.zeros(moments.shape, dtype=np.float64)
+    nonzero = moments != 0
+    descriptor[nonzero] = (
+        -np.sign(moments[nonzero]) * np.log10(np.abs(moments[nonzero]))
+    )
+    return descriptor.astype(np.float32)
+
+
+def extract_shape_features(grayscale_image: np.ndarray) -> np.ndarray | None:
+    """Return signed log-scaled Hu moments for the largest external contour.
+
+    The input is the grayscale output of the common preprocessing pipeline.
+    Uniform images and images without a non-degenerate contour return ``None``.
+    """
+    _validate_grayscale_image(grayscale_image)
+    if int(grayscale_image.min()) == int(grayscale_image.max()):
+        return None
+
+    return _descriptor_from_mask(prepare_shape_mask(grayscale_image))
+
+
+def extract_shape_features_from_bgr(color_image: np.ndarray) -> np.ndarray | None:
+    """Extract Hu features using border-color foreground segmentation.
+
+    If the border-based mask is unusable, grayscale Otsu thresholding is used as
+    a fallback. The color image must already use the shared preprocessing.
+    """
+    _validate_bgr_image(color_image)
+    color_mask = prepare_shape_mask_from_bgr(color_image)
+    if color_mask is not None:
+        descriptor = _descriptor_from_mask(color_mask)
+        if descriptor is not None:
+            return descriptor
+
+    grayscale_image = cv2.cvtColor(color_image, cv2.COLOR_BGR2GRAY)
+    return extract_shape_features(grayscale_image)
+
+
+def extract_shape_fourier_features_from_bgr(
+    color_image: np.ndarray,
+) -> np.ndarray | None:
+    """Return a normalized contour Fourier descriptor from a preprocessed BGR image.
+
+    The descriptor uses the first 16 Fourier-magnitude harmonics of a uniformly
+    resampled contour. Magnitudes remove dependence on contour start point and
+    rotation; normalization by the non-DC spectrum removes scale.
+    """
+    _validate_bgr_image(color_image)
+    grayscale_image = cv2.cvtColor(color_image, cv2.COLOR_BGR2GRAY)
+    if int(grayscale_image.min()) == int(grayscale_image.max()):
+        return None
+
+    mask = prepare_shape_mask_from_bgr(color_image)
+    if mask is None:
+        mask = prepare_shape_mask(grayscale_image)
+
+    contours, _ = cv2.findContours(
+        mask,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_NONE,
+    )
+    if not contours:
+        return None
+
+    contour = max(contours, key=cv2.contourArea)
+    perimeter = cv2.arcLength(contour, True)
+    if cv2.contourArea(contour) <= 0 or perimeter <= 0:
+        return None
+
+    simplified = cv2.approxPolyDP(
+        contour,
+        FOURIER_SIMPLIFICATION_FRACTION * perimeter,
+        True,
+    )
+    points = simplified[:, 0, :].astype(np.float64)
+    if len(points) < 3:
+        points = contour[:, 0, :].astype(np.float64)
+    if len(points) < 3:
+        return None
+
+    closed_points = np.concatenate((points, points[:1]), axis=0)
+    segment_lengths = np.linalg.norm(np.diff(closed_points, axis=0), axis=1)
+    cumulative_lengths = np.concatenate(
+        ([0.0], np.cumsum(segment_lengths)),
+    )
+    total_length = cumulative_lengths[-1]
+    if total_length <= 0:
+        return None
+
+    sample_positions = (
+        np.arange(FOURIER_SAMPLE_COUNT, dtype=np.float64)
+        * total_length
+        / FOURIER_SAMPLE_COUNT
+    )
+    sample_x = np.interp(
+        sample_positions,
+        cumulative_lengths,
+        closed_points[:, 0],
+    )
+    sample_y = np.interp(
+        sample_positions,
+        cumulative_lengths,
+        closed_points[:, 1],
+    )
+    spectrum = np.fft.fft(sample_x + 1j * sample_y) / FOURIER_SAMPLE_COUNT
+    scale = np.linalg.norm(spectrum[1:])
+    if not np.isfinite(scale) or scale <= 1e-12:
+        return None
+
+    descriptor = np.abs(spectrum[1 : FOURIER_HARMONIC_COUNT + 1]) / scale
+    if not np.isfinite(descriptor).all():
+        return None
+    return descriptor.astype(np.float32)
