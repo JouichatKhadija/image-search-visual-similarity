@@ -34,6 +34,20 @@ def test_extract_color_features_from_bgr_converts_to_hsv():
     assert histogram.max() == pytest.approx(1.0)
 
 
+def test_masked_color_histogram_ignores_background_pixels():
+    mask = np.zeros((40, 40), dtype=np.uint8)
+    cv2.circle(mask, (20, 20), 8, 255, -1)
+    first = np.full((40, 40, 3), (255, 0, 0), dtype=np.uint8)
+    second = np.full((40, 40, 3), (0, 255, 0), dtype=np.uint8)
+    first[mask > 0] = (0, 0, 255)
+    second[mask > 0] = (0, 0, 255)
+
+    first_histogram = extract_color_features_from_bgr(first, mask=mask)
+    second_histogram = extract_color_features_from_bgr(second, mask=mask)
+
+    assert np.allclose(first_histogram, second_histogram)
+
+
 @pytest.mark.parametrize(
     ("image", "message"),
     [

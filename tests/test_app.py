@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
+import image_search.app as retrieval_module
 from image_search.app import retrieve_images
 from image_search.data import ImageRecord
 
@@ -46,7 +47,7 @@ def test_complete_color_retrieval_workflow(tmp_path):
     ]
 
 
-def test_complete_shape_retrieval_workflow(tmp_path):
+def test_complete_shape_retrieval_workflow(tmp_path, monkeypatch):
     query_path = tmp_path / "query.png"
     same_path = tmp_path / "same.png"
     different_path = tmp_path / "different.png"
@@ -56,9 +57,19 @@ def test_complete_shape_retrieval_workflow(tmp_path):
 
     query = cv2.imread(str(query_path), cv2.IMREAD_COLOR)
     records = [
-        ImageRecord("different.png", different_path, None),
-        ImageRecord("same.png", same_path, None),
+        ImageRecord("different.png", different_path, "cup"),
+        ImageRecord("same.png", same_path, "cup"),
     ]
+    monkeypatch.setattr(
+        retrieval_module,
+        "extract_semantic_features_from_bgr",
+        lambda image, *, model_cache_dir: np.array([0.9, 0.1], dtype=np.float32),
+    )
+    monkeypatch.setattr(
+        retrieval_module,
+        "load_semantic_labels",
+        lambda model_cache_dir: {0: "coffee mug", 1: "watch"},
+    )
     response = retrieve_images(
         query,
         records,
@@ -68,6 +79,7 @@ def test_complete_shape_retrieval_workflow(tmp_path):
     )
 
     assert response.mode == "shape"
+    assert response.query_label == "tasse"
     assert [result.image_id for result in response.results] == [
         "same.png",
         "different.png",
@@ -116,6 +128,109 @@ def test_complete_combined_retrieval_ranks_matching_color_and_shape_first(tmp_pa
     assert response.mode == "combined"
     assert response.results[0].image_id == "same.png"
     assert 0 <= response.results[0].score <= 1
+
+
+def test_semantic_retrieval_returns_only_the_detected_local_category(
+    tmp_path,
+    monkeypatch,
+):
+    query = np.full((100, 100, 3), (0, 0, 255), dtype=np.uint8)
+    cup_path = tmp_path / "cup.png"
+    watch_path = tmp_path / "watch.png"
+    _write_image(cup_path, color=(0, 0, 255))
+    _write_image(watch_path, color=(255, 0, 0))
+
+    def fake_features(image, *, model_cache_dir):
+        if image[50, 50, 2] > image[50, 50, 0]:
+            return np.array([0.9, 0.1], dtype=np.float32)
+        return np.array([0.1, 0.9], dtype=np.float32)
+
+    monkeypatch.setattr(
+        retrieval_module,
+        "extract_semantic_features_from_bgr",
+        fake_features,
+    )
+    monkeypatch.setattr(
+        retrieval_module,
+        "load_semantic_labels",
+        lambda model_cache_dir: {0: "coffee mug", 1: "watch"},
+    )
+
+    response = retrieve_images(
+        query,
+        [
+            ImageRecord("watch.png", watch_path, "watch"),
+            ImageRecord("cup.png", cup_path, "cup"),
+        ],
+        mode="semantic",
+        top_k=5,
+        cache_dir=tmp_path / ".cache",
+    )
+
+    assert response.mode == "semantic"
+    assert response.query_label == "tasse"
+    assert [result.image_id for result in response.results] == ["cup.png"]
+
+
+def test_semantic_retrieval_does_not_return_other_categories_when_missing(
+    tmp_path,
+    monkeypatch,
+):
+    query = np.full((100, 100, 3), 255, dtype=np.uint8)
+    cup_path = tmp_path / "cup.png"
+    _write_image(cup_path, color=(0, 0, 255))
+    monkeypatch.setattr(
+        retrieval_module,
+        "extract_semantic_features_from_bgr",
+        lambda image, *, model_cache_dir: np.array([1.0, 0.0], dtype=np.float32),
+    )
+    monkeypatch.setattr(
+        retrieval_module,
+        "load_semantic_labels",
+        lambda model_cache_dir: {0: "Granny Smith", 1: "coffee mug"},
+    )
+
+    response = retrieve_images(
+        query,
+        [ImageRecord("cup.png", cup_path, "cup")],
+        mode="semantic",
+        top_k=5,
+        cache_dir=tmp_path / ".cache",
+    )
+
+    assert response.query_label == "pomme"
+    assert response.results == []
+
+
+def test_shape_retrieval_does_not_return_another_category_when_missing(
+    tmp_path,
+    monkeypatch,
+):
+    query = np.full((100, 100, 3), 255, dtype=np.uint8)
+    cv2.rectangle(query, (30, 30), (70, 70), (0, 0, 255), -1)
+    cup_path = tmp_path / "cup.png"
+    _write_image(cup_path, rectangle=((30, 30), (70, 70)))
+    monkeypatch.setattr(
+        retrieval_module,
+        "extract_semantic_features_from_bgr",
+        lambda image, *, model_cache_dir: np.array([1.0, 0.0], dtype=np.float32),
+    )
+    monkeypatch.setattr(
+        retrieval_module,
+        "load_semantic_labels",
+        lambda model_cache_dir: {0: "Granny Smith", 1: "coffee mug"},
+    )
+
+    response = retrieve_images(
+        query,
+        [ImageRecord("cup.png", cup_path, "cup")],
+        mode="shape",
+        top_k=5,
+        cache_dir=tmp_path / ".cache",
+    )
+
+    assert response.query_label == "pomme"
+    assert response.results == []
 
 
 def test_color_retrieval_supports_each_experiment_metric(tmp_path):

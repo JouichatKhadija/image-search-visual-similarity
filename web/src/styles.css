@@ -145,8 +145,6 @@ button { cursor: pointer; }
   box-shadow: inset 0 0 0 1px #adc4e4;
 }
 .mode-grid button.active strong { color: #315fa8; }
-.combined-icons { display: flex; flex-direction: row !important; gap: 2px; }
-
 .k-row { display: flex; align-items: flex-end; justify-content: space-between; }
 .k-value {
   width: 38px; height: 30px; margin-bottom: 7px;

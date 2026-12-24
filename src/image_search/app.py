@@ -3,6 +3,7 @@
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from time import perf_counter
 from typing import Any
 
@@ -32,6 +33,14 @@ from image_search.feature_cache import FeatureCache
 from image_search.preprocessing import preprocess_image
 from image_search.ranking import rank_results
 from image_search.score_fusion import fuse_distance_ranks
+from image_search.semantic_features import (
+    MODEL_ID,
+    MODEL_REVISION,
+    extract_semantic_features_from_bgr,
+    load_semantic_labels,
+    resolve_semantic_target,
+    semantic_cosine_distances,
+)
 from image_search.shape_features import (
     BORDER_FRACTION,
     FOURIER_HARMONIC_COUNT,
@@ -41,6 +50,7 @@ from image_search.shape_features import (
     MIN_FOREGROUND_AREA_FRACTION,
     MORPHOLOGY_ITERATIONS,
     MORPHOLOGY_KERNEL_SIZE,
+    extract_shape_foreground_mask_from_bgr,
     extract_shape_fourier_features_from_bgr,
 )
 from image_search.shape_similarity import (
@@ -58,9 +68,14 @@ COLOR_FEATURE_PARAMETERS = {
     "normalization": "L1",
     "metric": "bhattacharyya",
 }
+FOREGROUND_COLOR_FEATURE_PARAMETERS = {
+    **COLOR_FEATURE_PARAMETERS,
+    "foreground": "shape_contour_mask",
+}
 SHAPE_FEATURE_PARAMETERS = {
     "max_dimension": MAX_DIMENSION,
-    "foreground": "border_median_lab_otsu_with_grayscale_otsu_fallback",
+    "foreground": "dual_polarity_border_lab_otsu_with_grayscale_otsu_fallback",
+    "contour_selection": "largest_valid_non_border_contour",
     "border_fraction": BORDER_FRACTION,
     "distance": "lab_l2_clipped_8bit",
     "threshold": "otsu",
@@ -74,6 +89,14 @@ SHAPE_FEATURE_PARAMETERS = {
     "harmonic_count": FOURIER_HARMONIC_COUNT,
     "normalization": "non_dc_spectrum_l2",
     "descriptor": "contour_fourier_magnitude",
+}
+SEMANTIC_FEATURE_PARAMETERS = {
+    "model": MODEL_ID,
+    "revision": MODEL_REVISION,
+    "output": "imagenet_class_probabilities",
+    "input_size": 224,
+    "resize_shortest_edge": 256,
+    "normalization": "rgb_minus_0.5_divide_0.5",
 }
 
 
@@ -94,6 +117,7 @@ class RetrievalResponse:
     mode: str
     execution_seconds: float
     results: list[RetrievalResult]
+    query_label: str | None = None
 
 
 def _validate_retrieval_inputs(
@@ -113,8 +137,10 @@ def _validate_retrieval_inputs(
     if not isinstance(mode, str):
         raise TypeError("mode must be a string")
     normalized_mode = mode.strip().lower()
-    if normalized_mode not in {"color", "shape", "combined"}:
-        raise ValueError("mode must be 'color', 'shape', or 'combined'")
+    if normalized_mode not in {"color", "shape", "combined", "semantic"}:
+        raise ValueError(
+            "mode must be 'color', 'shape', 'combined', or 'semantic'"
+        )
     if isinstance(top_k, bool) or not isinstance(top_k, int):
         raise TypeError("top_k must be an integer")
     if top_k < 1:
@@ -130,9 +156,71 @@ def _reference_extractor(mode: str):
         prepared = preprocess_image(image, max_dimension=MAX_DIMENSION)
         if mode == "color":
             return extract_color_features_from_bgr(prepared)
+        if mode == "foreground_color":
+            foreground_mask = extract_shape_foreground_mask_from_bgr(prepared)
+            if foreground_mask is None:
+                return extract_color_features_from_bgr(prepared)
+            return extract_color_features_from_bgr(prepared, mask=foreground_mask)
         return extract_shape_fourier_features_from_bgr(prepared)
 
     return extract
+
+
+def _semantic_reference_descriptors(
+    reference_records: list[ImageRecord],
+    *,
+    category: str,
+    cache_dir: str | Path,
+    cache: FeatureCache,
+) -> dict[str, np.ndarray]:
+    """Cache classifier features separately for each semantic class."""
+    cache_root = Path(cache_dir)
+    safe_category = re.sub(r"[^A-Za-z0-9._-]+", "-", category).strip("-").lower()
+    if not safe_category:
+        safe_category = "unknown"
+
+    def extract(record: ImageRecord) -> np.ndarray | None:
+        image = load_reference_image(record)
+        if image is None:
+            return None
+        prepared = preprocess_image(image, max_dimension=MAX_DIMENSION)
+        return extract_semantic_features_from_bgr(
+            prepared,
+            model_cache_dir=cache_root / "models",
+        )
+
+    return cache.get_or_compute(
+        reference_records,
+        feature_name=f"semantic-{safe_category}",
+        parameters={
+            **SEMANTIC_FEATURE_PARAMETERS,
+            "category": category,
+        },
+        extractor=extract,
+    )
+
+
+def _category_shape_reference_descriptors(
+    reference_records: list[ImageRecord],
+    *,
+    category: str,
+    cache_dir: str | Path,
+    cache: FeatureCache,
+) -> dict[str, np.ndarray]:
+    """Cache Fourier descriptors for one detected category."""
+    safe_category = re.sub(r"[^A-Za-z0-9._-]+", "-", category).strip("-").lower()
+    if not safe_category:
+        safe_category = "unknown"
+    parameters = {
+        **SHAPE_FEATURE_PARAMETERS,
+        "category": category,
+    }
+    return cache.get_or_compute(
+        reference_records,
+        feature_name=f"shape-fourier-{safe_category}",
+        parameters=parameters,
+        extractor=_reference_extractor("shape"),
+    )
 
 
 def _descriptor_matrix(
@@ -155,12 +243,15 @@ def _reference_descriptors(
     cache: FeatureCache,
 ) -> dict[str, np.ndarray]:
     """Build and cache reference descriptors."""
-    parameters = (
-        COLOR_FEATURE_PARAMETERS
-        if mode == "color"
-        else SHAPE_FEATURE_PARAMETERS
-    )
-    feature_name = "color-hsv" if mode == "color" else "shape-fourier"
+    if mode == "color":
+        parameters = COLOR_FEATURE_PARAMETERS
+        feature_name = "color-hsv"
+    elif mode == "foreground_color":
+        parameters = FOREGROUND_COLOR_FEATURE_PARAMETERS
+        feature_name = "color-foreground-hsv"
+    else:
+        parameters = SHAPE_FEATURE_PARAMETERS
+        feature_name = "shape-fourier"
     return cache.get_or_compute(
         reference_records,
         feature_name=feature_name,
@@ -200,7 +291,7 @@ def retrieve_images(
     available_reference_records: list[ImageRecord] | None = None,
     shape_reference_matrix: np.ndarray | None = None,
 ) -> RetrievalResponse:
-    """Run one complete color or shape retrieval workflow."""
+    """Run one complete semantic, color, or shape retrieval workflow."""
     started = perf_counter()
     normalized_mode = _validate_retrieval_inputs(
         query_image,
@@ -212,6 +303,9 @@ def retrieve_images(
         histogram_metric_lower_is_better(color_metric)
     prepared_query = preprocess_image(query_image, max_dimension=MAX_DIMENSION)
     cache = cache or FeatureCache(cache_dir)
+    semantic_query: np.ndarray | None = None
+    semantic_query_label: str | None = None
+    shape_query: np.ndarray | None = None
     if normalized_mode == "combined":
         if (
             reference_matrix is not None
@@ -224,7 +318,7 @@ def retrieve_images(
         else:
             color_descriptors = _reference_descriptors(
                 reference_records,
-                mode="color",
+                mode="foreground_color",
                 cache_dir=cache_dir,
                 cache=cache,
             )
@@ -250,6 +344,63 @@ def retrieve_images(
             shape_matrix = np.stack(
                 [shape_descriptors[record.image_id] for record in available_records]
             )
+    elif normalized_mode == "semantic" or (
+        normalized_mode == "shape" and reference_matrix is None
+    ):
+        if normalized_mode == "shape":
+            shape_query = extract_shape_fourier_features_from_bgr(prepared_query)
+            if shape_query is None:
+                raise ValueError("The query image has no usable shape contour")
+        model_cache_dir = Path(cache_dir) / "models"
+        semantic_query = extract_semantic_features_from_bgr(
+            prepared_query,
+            model_cache_dir=model_cache_dir,
+        )
+        semantic_labels = load_semantic_labels(model_cache_dir)
+        target = resolve_semantic_target(
+            semantic_query,
+            semantic_labels,
+            {
+                record.label
+                for record in reference_records
+                if record.label is not None
+            },
+        )
+        semantic_query_label = target.display_name
+        if target.folder_label is None:
+            return RetrievalResponse(
+                mode=normalized_mode,
+                execution_seconds=perf_counter() - started,
+                results=[],
+                query_label=semantic_query_label,
+            )
+        class_records = [
+            record
+            for record in reference_records
+            if record.label == target.folder_label
+        ]
+        if not class_records:
+            return RetrievalResponse(
+                mode=normalized_mode,
+                execution_seconds=perf_counter() - started,
+                results=[],
+                query_label=semantic_query_label,
+            )
+        if normalized_mode == "semantic":
+            descriptors = _semantic_reference_descriptors(
+                class_records,
+                category=target.folder_label,
+                cache_dir=cache_dir,
+                cache=cache,
+            )
+        else:
+            descriptors = _category_shape_reference_descriptors(
+                class_records,
+                category=target.folder_label,
+                cache_dir=cache_dir,
+                cache=cache,
+            )
+        available_records, matrix = _descriptor_matrix(class_records, descriptors)
     elif reference_matrix is not None and available_reference_records is not None:
         matrix = reference_matrix
         available_records = available_reference_records
@@ -272,7 +423,14 @@ def retrieve_images(
         raise ValueError("No usable reference descriptors were produced")
 
     if normalized_mode == "combined":
-        color_query = extract_color_features_from_bgr(prepared_query)
+        foreground_mask = extract_shape_foreground_mask_from_bgr(prepared_query)
+        if foreground_mask is None:
+            color_query = extract_color_features_from_bgr(prepared_query)
+        else:
+            color_query = extract_color_features_from_bgr(
+                prepared_query,
+                mask=foreground_mask,
+            )
         shape_query = extract_shape_fourier_features_from_bgr(prepared_query)
         if shape_query is None:
             raise ValueError("The query image has no usable shape contour")
@@ -290,6 +448,21 @@ def retrieve_images(
             feature_scale=feature_scale,
         )
         scores = fuse_distance_ranks(color_scores, shape_scores).tolist()
+    elif normalized_mode == "semantic":
+        if semantic_query is None:
+            raise RuntimeError("Semantic query features were not initialized")
+        scores = semantic_cosine_distances(semantic_query, matrix).tolist()
+    elif normalized_mode == "shape":
+        if shape_query is None:
+            shape_query = extract_shape_fourier_features_from_bgr(prepared_query)
+        if shape_query is None:
+            raise ValueError("The query image has no usable shape contour")
+        feature_scale = estimate_shape_distance_scale(matrix)
+        scores = shape_distances(
+            shape_query,
+            matrix,
+            feature_scale=feature_scale,
+        ).tolist()
     elif normalized_mode == "color":
         query_descriptor = extract_color_features_from_bgr(prepared_query)
         scores = histogram_metric_scores(
@@ -297,19 +470,6 @@ def retrieve_images(
             matrix,
             metric=color_metric,
         ).tolist()
-    else:
-        query_descriptor = extract_shape_fourier_features_from_bgr(prepared_query)
-        if query_descriptor is None:
-            raise ValueError(
-                "The query image has no usable shape contour"
-            )
-        feature_scale = estimate_shape_distance_scale(matrix)
-        scores = shape_distances(
-            query_descriptor,
-            matrix,
-            feature_scale=feature_scale,
-        ).tolist()
-
     ranked = rank_results(
         [record.image_id for record in available_records],
         scores,
@@ -334,6 +494,7 @@ def retrieve_images(
         mode=normalized_mode,
         execution_seconds=perf_counter() - started,
         results=results,
+        query_label=semantic_query_label,
     )
 
 
@@ -355,7 +516,7 @@ def render_app() -> None:
 
     st.set_page_config(page_title="Image Search by Visual Similarity", layout="wide")
     st.title("Image Search by Visual Similarity")
-    st.caption("Search a local reference collection by color or shape.")
+    st.caption("Search by recognized object category, color, or shape.")
 
     reference_directory = st.text_input(
         "Reference dataset directory",
@@ -368,7 +529,7 @@ def render_app() -> None:
     )
     mode = st.radio(
         "Retrieval mode",
-        ["Color", "Shape", "Color + Shape"],
+        ["Recherche similaire", "Color", "Shape"],
         horizontal=True,
     )
     top_k = st.number_input(
@@ -395,9 +556,9 @@ def render_app() -> None:
                 query_image,
                 records,
                 mode={
+                    "Recherche similaire": "semantic",
                     "Color": "color",
                     "Shape": "shape",
-                    "Color + Shape": "combined",
                 }[mode],
                 top_k=top_k,
                 cache_dir=cache_directory,
@@ -417,6 +578,12 @@ def render_app() -> None:
             f"{response.mode.capitalize()} search completed in "
             f"{response.execution_seconds:.3f} seconds"
         )
+        if response.query_label and not response.results:
+            st.info(
+                f"No reference images for '{response.query_label}' are present "
+                "in the local collection."
+            )
+            return
         columns = st.columns(min(3, len(response.results)))
         for index, result in enumerate(response.results):
             with columns[index % len(columns)]:

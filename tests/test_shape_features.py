@@ -88,6 +88,27 @@ def test_fourier_descriptor_is_rotation_and_translation_invariant():
     assert np.allclose(original_descriptor, rotated_descriptor, atol=0.01)
 
 
+def test_fourier_descriptor_ignores_a_circular_background_touching_the_frame():
+    size = 200
+    object_mask = np.zeros((size, size), dtype=np.uint8)
+    cv2.rectangle(object_mask, (55, 65), (87, 140), 255, -1)
+    cv2.rectangle(object_mask, (113, 65), (145, 140), 255, -1)
+    cv2.rectangle(object_mask, (87, 90), (113, 108), 255, -1)
+
+    query = np.zeros((size, size, 3), dtype=np.uint8)
+    cv2.circle(query, (100, 100), 100, (190, 190, 190), -1)
+    query[object_mask > 0] = (20, 20, 20)
+    reference = np.full((size, size, 3), (190, 190, 190), dtype=np.uint8)
+    reference[object_mask > 0] = (20, 20, 20)
+
+    query_descriptor = extract_shape_fourier_features_from_bgr(query)
+    reference_descriptor = extract_shape_fourier_features_from_bgr(reference)
+
+    assert query_descriptor is not None
+    assert reference_descriptor is not None
+    assert np.allclose(query_descriptor, reference_descriptor, atol=0.02)
+
+
 def test_fourier_descriptor_returns_none_for_uniform_images():
     image = np.full((40, 60, 3), (100, 100, 100), dtype=np.uint8)
 

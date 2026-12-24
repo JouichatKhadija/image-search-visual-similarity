@@ -2,16 +2,18 @@
 
 An academic Computer Vision project to develop and evaluate a local content-based
 image retrieval (CBIR) application. The intended system searches a reference
-collection by visual descriptors, rather than filenames or text labels.
+collection using visual descriptors and a local object-category classifier.
 
 > **Project status:** Shared loading, preprocessing, descriptor caching, color
-> and shape retrieval, combined color-and-shape ranking, and Top-K selection are
+> and shape retrieval, semantic category filtering, and Top-K selection are
 > implemented. The React interface uses a local FastAPI backend.
 
 ## Objectives
 
 - Develop explainable, classical color and shape retrieval, separately and
   together.
+- Offer local semantic category retrieval for queries such as cups, cats, and
+  other ImageNet classes.
 - Apply consistent preprocessing to query and reference images.
 - Precompute and reuse reference descriptors.
 - Rank matches and present Top-K results with filenames and scores.
@@ -24,13 +26,23 @@ collection by visual descriptors, rather than filenames or text labels.
   histogram, and compare it with Bhattacharyya distance.
 - **Shape search:** estimate foreground from border-color contrast in LAB,
   fall back to grayscale Otsu when the mask is unusable, and describe the
-  selected contour with a normalized Fourier descriptor. Signed log-scaled Hu
-  Moments remain implemented as a measured baseline.
-- **Combined search:** rank all references independently by color distance and
-  shape distance, convert both rankings to tie-aware percentiles, and average
-  those percentiles equally. The resulting score is between 0 and 1; lower is
-  better. Equal-weight rank fusion prevents the differently scaled raw metrics
-  from letting one descriptor dominate by magnitude alone.
+  selected contour with a normalized Fourier descriptor. In the interactive
+  app, first restrict candidates to the locally recognized category, then rank
+  that category by shape distance. Signed log-scaled Hu Moments remain
+  implemented as a measured baseline.
+- **Combined descriptor evaluation (backend only):** calculate color histograms only over the selected
+  foreground contour when available, then rank references independently by
+  foreground-color distance and shape distance. Convert both rankings to
+  tie-aware percentiles and average them equally. If no usable contour is
+  available, use the full-image color histogram. The resulting score is
+  between 0 and 1; lower is better.
+- **Recherche similaire:** run a local MobileNetV2 ImageNet classifier, identify the
+  most likely category, and rank only images from the matching local dataset
+  folder. If that category is absent, return no results rather than unrelated
+  images. The 14 MB ONNX model and label file are downloaded once into
+  `.cache/models/` from the pinned
+  [onnx-community model revision](https://huggingface.co/onnx-community/mobilenet_v2_1.0_224/tree/c5903ea5f5bb219f02c85a778af0fedf14f502d8);
+  query images are never sent to the model host.
 - **Shared workflow:** load and validate images, preprocess consistently, cache
   reference descriptors, compare and rank results, and display a result gallery
   with scores and query runtime.
@@ -41,12 +53,17 @@ fallback and a normalized contour Fourier descriptor. Results and known
 limitations are recorded in
 [docs/IMPLEMENTATION_HANDOFF.md](./docs/IMPLEMENTATION_HANDOFF.md).
 
-Color-only and shape-only searches remain available for the comparison required
-by the project specification. The optional combined mode requires both
-descriptors and ranks their results equally. These handcrafted descriptors
-measure visual appearance; they do not recognize object categories. The local
-Caltech-101 split contains a `strawberry` category but no orange-fruit category,
-so orange-specific retrieval requires adding orange reference images.
+Color-only search remains available as a full-dataset baseline. Shape search
+uses the local classifier to avoid ranking unrelated categories, then compares
+Fourier contours inside the selected category. The standalone shape evaluation
+script still measures unfiltered contour descriptors across the full dataset.
+The combined descriptor mode remains available for backend evaluation but is
+no longer offered in the user interface.
+Recherche similaire uses a pretrained ImageNet classifier, but can retrieve
+only categories represented in the local reference collection. This Caltech-101
+split has `cup`, `wild_cat`, `Leopards`, and `strawberry` folders, but no
+`apple` or `telescope` folder. Add reference images under a matching category
+folder to search those objects.
 
 ## Implemented shared pipeline
 
@@ -267,13 +284,16 @@ Run the Streamlit application with:
 uv run streamlit run src/image_search/app.py
 ```
 
-Select a query JPG/JPEG/PNG, choose Color, Shape, or Color + Shape, set K, and
-search the configured reference directory. The interface displays filenames,
-scores, ranked images, and query execution time.
+Select a query JPG/JPEG/PNG, choose Recherche similaire, Color, or Shape,
+set K, and search the configured reference directory. The interface displays
+the detected category, filenames, scores, ranked images, and query execution
+time.
 
-The React interface also offers **Couleur + forme**, which compares both
-descriptors together. The returned rank-fusion score is lower for stronger
-combined matches. The UI does not use class names to make retrieval decisions.
+The React interface defaults to **Recherche similaire**. Its first use downloads the
+pretrained model and class labels into `.cache/models/`; subsequent queries run
+locally. A result list is restricted to the detected category's reference
+folder. If that category is missing, the interface explains that more local
+reference images are needed instead of showing unrelated classes.
 
 To reproduce the shape-only descriptor comparison on the prepared local split:
 
@@ -293,7 +313,8 @@ uv run python scripts/evaluate_retrieval.py --output evaluation-report.json
 ```
 
 The script compares Bhattacharyya, intersection, correlation, and Chi-square,
-then evaluates the Shape mode. It reports Top-K accuracy, Precision@K,
+then evaluates the unfiltered Shape descriptor baseline and combined rank
+fusion. It reports Top-K accuracy, Precision@K,
 mean/median/p95 query runtime, and missing descriptors. The JSON report is
 written only when `--output` is provided.
 

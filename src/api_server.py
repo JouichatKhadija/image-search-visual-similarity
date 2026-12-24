@@ -36,13 +36,13 @@ def status():
 @app.post("/api/search")
 async def search(
     image: UploadFile = File(...),
-    mode: str = Form("color"),
+    mode: str = Form("semantic"),
     top_k: int = Form(5),
 ):
-    if mode not in {"color", "shape", "combined"}:
+    if mode not in {"color", "shape", "combined", "semantic"}:
         raise HTTPException(
             status_code=400,
-            detail="Mode must be color, shape, or combined.",
+            detail="Mode must be color, shape, combined, or semantic.",
         )
     if top_k < 1:
         raise HTTPException(status_code=400, detail="K must be positive.")
@@ -87,8 +87,13 @@ async def search(
         "score_description": (
             "Fusion équilibrée des rangs ; score plus faible = images plus similaires."
             if mode == "combined"
-            else "Distance du descripteur ; score plus faible = image plus similaire."
+            else (
+                "Distance de similarité sémantique ; score plus faible = image plus similaire."
+                if mode == "semantic"
+                else "Distance du descripteur ; score plus faible = image plus similaire."
+            )
         ),
+        "query_label": response.query_label,
         "top_k": len(results),
         "execution_seconds": round(response.execution_seconds, 4),
         "query_filename": image.filename,

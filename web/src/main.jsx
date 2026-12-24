@@ -17,14 +17,14 @@ const API = "";
 const MODE_LABELS = {
   color: "Couleur",
   shape: "Forme",
-  combined: "Couleur + forme",
+  semantic: "Recherche similaire",
 };
 
 function App() {
   const inputRef = useRef(null);
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState("");
-  const [mode, setMode] = useState("color");
+  const [mode, setMode] = useState("semantic");
   const [topK, setTopK] = useState(6);
   const [results, setResults] = useState([]);
   const [meta, setMeta] = useState(null);
@@ -159,18 +159,15 @@ function App() {
               onClick={() => setMode("shape")}
             >
               <Shapes size={18} />
-              <span><strong>Forme</strong><small>Contours Fourier</small></span>
+              <span><strong>Forme</strong><small>Forme dans la catégorie reconnue</small></span>
             </button>
             <button
-              className={mode === "combined" ? "active" : ""}
+              className={mode === "semantic" ? "active" : ""}
               type="button"
-              onClick={() => setMode("combined")}
+              onClick={() => setMode("semantic")}
             >
-              <span className="combined-icons">
-                <Palette size={17} />
-                <Shapes size={17} />
-              </span>
-              <span><strong>Couleur + forme</strong><small>Classement combiné 50/50</small></span>
+              <Sparkles size={18} />
+              <span><strong>Recherche similaire</strong><small>Images de la même catégorie</small></span>
             </button>
           </div>
 
@@ -206,8 +203,10 @@ function App() {
               <div className="meta">
                 <div><Clock3 size={15} /><span>{meta.execution_seconds}s</span></div>
                 <div><ImageIcon size={15} /><span>{MODE_LABELS[meta.mode] || meta.mode}</span></div>
-                {meta.mode === "combined" && (
-                  <span className="score-hint">{meta.score_description}</span>
+                {(meta.mode === "semantic" || meta.mode === "shape") && (
+                  <span className="score-hint">
+                    Catégorie retenue : {meta.query_label}
+                  </span>
                 )}
               </div>
             )}
@@ -244,8 +243,16 @@ function App() {
                 <div className="empty-ring ring-two" />
                 <ImageIcon size={32} />
               </div>
-              <h2>Prêt à rechercher</h2>
-              <p>Ajoutez une image, choisissez un mode et lancez la comparaison.</p>
+              <h2>
+                {(meta?.mode === "semantic" || meta?.mode === "shape")
+                  ? `Aucune image de « ${meta.query_label} » dans la collection`
+                  : "Prêt à rechercher"}
+              </h2>
+              <p>
+                {(meta?.mode === "semantic" || meta?.mode === "shape")
+                  ? "Ajoutez des images de cette catégorie à la collection locale."
+                  : "Ajoutez une image, choisissez un mode et lancez la comparaison."}
+              </p>
             </div>
           )}
         </section>

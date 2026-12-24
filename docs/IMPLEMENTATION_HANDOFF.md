@@ -5,8 +5,13 @@
 The shared image-input pipeline, local Caltech-101 split preparation, shape
 descriptor branch, normalized HSV color retrieval, stable Top-K ranking, and
 the React/FastAPI workflow are implemented. Color-only and shape-only searches
-remain available, and the optional combined search fuses both descriptor
-rankings at equal weight.
+remain available, as does optional equal-weight color/shape fusion. Interactive
+Forme search first filters by the locally recognized category. The React
+interface offers Couleur, Forme, and Recherche similaire. The last mode
+classifies the query locally and restricts results to the detected category's
+reference folder. Forme uses that category gate first, then ranks the matching
+references by Fourier contour distance. Combined descriptor ranking remains
+backend-only.
 
 ## Implemented components
 
@@ -33,6 +38,11 @@ rankings at equal weight.
   standard deviation in the reference descriptors. The scale must be fitted
   from references once and reused for all query comparisons; a smaller distance
   means a closer match.
+- `src/image_search/semantic_features.py` runs a MobileNetV2 ImageNet classifier
+  locally through OpenCV DNN, verifies its downloaded ONNX model and label
+  configuration by SHA-256, and returns normalized class probabilities. Query
+  images are never uploaded. The semantic mode filters to one matching dataset
+  category before ranking, and returns no images when the class is absent.
 - `src/image_search/score_fusion.py` converts color and shape distances to
   tie-aware percentile ranks and averages them equally, avoiding direct
   comparisons between raw scores with different scales.
@@ -42,9 +52,9 @@ rankings at equal weight.
   the Fourier descriptor on the fixed local split and reports contour
   diagnostics.
 - `scripts/evaluate_retrieval.py` evaluates all supported Color histogram
-  metrics, the Shape mode, and combined rank fusion on the same
-  query/reference split, reports relevance and query runtime, and optionally
-  writes JSON.
+  metrics, the unfiltered Shape descriptor baseline, and combined rank fusion
+  on the same query/reference split, reports relevance and query runtime, and
+  optionally writes JSON.
 - `scripts/prepare_caltech101.py` creates a deterministic, disjoint
   query/reference split, with five queries per category by default.
 
@@ -53,7 +63,10 @@ Query and reference images for the current shape path use the same sequence:
 extractor uses the border-LAB mask when valid and otherwise converts to
 grayscale for the Otsu fallback. Reference descriptors are cached with
 foreground and Fourier parameters in the cache key; missing shape descriptors
-are skipped rather than fabricated.
+are skipped rather than fabricated. In the interactive Forme workflow, the
+local category classifier narrows the candidate folder before this contour
+distance is calculated. The standalone shape evaluation script continues to
+measure unfiltered contour retrieval across the full dataset.
 
 ## Color metric selection
 
@@ -102,13 +115,20 @@ on mean query time; combined search costs slightly more than Color because it
 calculates both descriptors. These measurements are reproducible with
 `uv run python scripts/evaluate_retrieval.py --output evaluation-report.json`.
 
-The local Caltech-101 split contains a `strawberry` class but no orange-fruit
-class. This is a dataset limitation, not a feature of the ranker: a query can
-only return images present in the reference collection. Add labeled orange
-reference images to `data/reference/orange/` before expecting orange examples
-in the results. Even with those examples, handcrafted global color and contour
-features compare appearance; they do not recognize object identity or
-guarantee that every result depicts the same semantic object.
+The local Caltech-101 split contains `cup`, `wild_cat`, `Leopards`, and
+`strawberry` classes, but no `apple` or `telescope` class. A query can only
+return images present in the reference collection. For absent categories,
+semantic mode reports no matching images instead of substituting unrelated
+objects. Add labeled references under `data/reference/<category>/` before
+expecting results for a new category. The classifier is pretrained on
+ImageNet-1K and may misclassify unusual images; semantic mode should not be
+treated as perfect object recognition.
+
+The user's mug screenshot was tested directly. The classifier selected the
+local `cup` category, and all ten returned images were from `data/reference/cup/`.
+This fixes the demonstrated mugs-versus-watches/motorbikes failure for that
+image. It is a targeted verification, not a full semantic-accuracy evaluation
+across every Caltech-101 query.
 
 ## Dataset preparation and verification
 
@@ -159,12 +179,27 @@ reference descriptors only, and is shared for all queries.
 
 The implemented correction estimates the background as the median LAB color
 in 5% border strips, applies Otsu thresholding to each pixel's distance from
-that color (LAB Euclidean distance clipped to 8-bit), closes small mask gaps
-with a 3x3 elliptical kernel for two iterations, and uses the largest external
-contour. Masks with no usable contour or an area outside 0.2%-95% of the image
-fall back to the existing grayscale-Otsu extractor. This takes advantage of
-color contrast when the background is reasonably consistent, without treating
-every border-touching contour as background.
+that color (LAB Euclidean distance clipped to 8-bit), and closes small mask
+gaps with a 3x3 elliptical kernel for two iterations. It compares both mask
+polarities, preferring the largest valid contour that does not touch the frame;
+when none exists, it uses the largest valid border-touching contour. Masks
+without a usable contour fall back to grayscale Otsu. This helps with cases
+where the subject is darker than a circular or irregular background, though
+classical border-color segmentation is still heuristic.
+
+The optional combined mode now also calculates its HSV color histogram inside
+the selected foreground contour. If segmentation fails, its color descriptor
+falls back to the full prepared image. The separate Color mode remains a
+full-image histogram, as required for the descriptor comparison in the
+project specification.
+
+On the reported `binocular/image_0004.jpg` query, the updated combined search
+returns a binocular reference at rank 12 in the Top-20; the first 11 results
+are still other categories. This confirms the circular-pad background no
+longer fully determines the color descriptor, but also shows that handcrafted
+color and contour features do not reliably identify object categories. The
+result is improved for this failure case, not a guarantee of same-object
+retrieval.
 
 The final focused descriptor experiment resamples the selected contour at 128
 equal arc-length positions, simplifies contour noise using 0.5% of its

@@ -103,16 +103,51 @@ def prepare_shape_mask_from_bgr(color_image: np.ndarray) -> np.ndarray | None:
     return mask
 
 
-def _descriptor_from_mask(mask: np.ndarray) -> np.ndarray | None:
-    contours, _ = cv2.findContours(
-        mask,
-        cv2.RETR_EXTERNAL,
-        cv2.CHAIN_APPROX_SIMPLE,
+def _contour_touches_border(contour: np.ndarray, width: int, height: int) -> bool:
+    points = contour[:, 0, :]
+    return bool(
+        np.any(points[:, 0] <= 0)
+        or np.any(points[:, 0] >= width - 1)
+        or np.any(points[:, 1] <= 0)
+        or np.any(points[:, 1] >= height - 1)
     )
-    if not contours:
+
+
+def _select_primary_contour(masks: list[np.ndarray]) -> np.ndarray | None:
+    if not masks:
         return None
 
-    contour = max(contours, key=cv2.contourArea)
+    height, width = masks[0].shape
+    image_area = height * width
+    internal_contours = []
+    border_contours = []
+    for mask in masks:
+        contours, _ = cv2.findContours(
+            mask,
+            cv2.RETR_EXTERNAL,
+            cv2.CHAIN_APPROX_NONE,
+        )
+        for contour in contours:
+            area = cv2.contourArea(contour)
+            if (
+                area < MIN_FOREGROUND_AREA_FRACTION * image_area
+                or area > MAX_FOREGROUND_AREA_FRACTION * image_area
+            ):
+                continue
+            target = (
+                border_contours
+                if _contour_touches_border(contour, width, height)
+                else internal_contours
+            )
+            target.append(contour)
+
+    candidates = internal_contours or border_contours
+    if not candidates:
+        return None
+    return max(candidates, key=cv2.contourArea)
+
+
+def _hu_descriptor_from_contour(contour: np.ndarray) -> np.ndarray | None:
     if cv2.contourArea(contour) <= 0:
         return None
 
@@ -128,6 +163,34 @@ def _descriptor_from_mask(mask: np.ndarray) -> np.ndarray | None:
     return descriptor.astype(np.float32)
 
 
+def _descriptor_from_masks(masks: list[np.ndarray]) -> np.ndarray | None:
+    contour = _select_primary_contour(masks)
+    if contour is None:
+        return None
+    return _hu_descriptor_from_contour(contour)
+
+
+def extract_shape_foreground_mask_from_bgr(
+    color_image: np.ndarray,
+) -> np.ndarray | None:
+    """Return a filled mask for the selected foreground contour."""
+    _validate_bgr_image(color_image)
+    grayscale_image = cv2.cvtColor(color_image, cv2.COLOR_BGR2GRAY)
+    color_mask = prepare_shape_mask_from_bgr(color_image)
+    if color_mask is None:
+        color_mask = prepare_shape_mask(grayscale_image)
+
+    contour = _select_primary_contour(
+        [color_mask, cv2.bitwise_not(color_mask)]
+    )
+    if contour is None:
+        return None
+
+    foreground_mask = np.zeros(color_mask.shape, dtype=np.uint8)
+    cv2.drawContours(foreground_mask, [contour], -1, 255, cv2.FILLED)
+    return foreground_mask
+
+
 def extract_shape_features(grayscale_image: np.ndarray) -> np.ndarray | None:
     """Return signed log-scaled Hu moments for the largest external contour.
 
@@ -138,7 +201,8 @@ def extract_shape_features(grayscale_image: np.ndarray) -> np.ndarray | None:
     if int(grayscale_image.min()) == int(grayscale_image.max()):
         return None
 
-    return _descriptor_from_mask(prepare_shape_mask(grayscale_image))
+    mask = prepare_shape_mask(grayscale_image)
+    return _descriptor_from_masks([mask, cv2.bitwise_not(mask)])
 
 
 def extract_shape_features_from_bgr(color_image: np.ndarray) -> np.ndarray | None:
@@ -148,14 +212,17 @@ def extract_shape_features_from_bgr(color_image: np.ndarray) -> np.ndarray | Non
     a fallback. The color image must already use the shared preprocessing.
     """
     _validate_bgr_image(color_image)
-    color_mask = prepare_shape_mask_from_bgr(color_image)
-    if color_mask is not None:
-        descriptor = _descriptor_from_mask(color_mask)
-        if descriptor is not None:
-            return descriptor
-
-    grayscale_image = cv2.cvtColor(color_image, cv2.COLOR_BGR2GRAY)
-    return extract_shape_features(grayscale_image)
+    foreground_mask = extract_shape_foreground_mask_from_bgr(color_image)
+    if foreground_mask is None:
+        return None
+    contours, _ = cv2.findContours(
+        foreground_mask,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_NONE,
+    )
+    if not contours:
+        return None
+    return _hu_descriptor_from_contour(max(contours, key=cv2.contourArea))
 
 
 def extract_shape_fourier_features_from_bgr(
@@ -172,19 +239,18 @@ def extract_shape_fourier_features_from_bgr(
     if int(grayscale_image.min()) == int(grayscale_image.max()):
         return None
 
-    mask = prepare_shape_mask_from_bgr(color_image)
-    if mask is None:
-        mask = prepare_shape_mask(grayscale_image)
-
+    foreground_mask = extract_shape_foreground_mask_from_bgr(color_image)
+    if foreground_mask is None:
+        return None
     contours, _ = cv2.findContours(
-        mask,
+        foreground_mask,
         cv2.RETR_EXTERNAL,
         cv2.CHAIN_APPROX_NONE,
     )
     if not contours:
         return None
-
     contour = max(contours, key=cv2.contourArea)
+
     perimeter = cv2.arcLength(contour, True)
     if cv2.contourArea(contour) <= 0 or perimeter <= 0:
         return None
