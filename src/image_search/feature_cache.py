@@ -26,6 +26,10 @@ class FeatureCache:
 
     def __init__(self, cache_dir: str | Path = ".cache") -> None:
         self.cache_dir = Path(cache_dir)
+        self._memory_cache: dict[
+            Path,
+            tuple[dict[str, Any], dict[str, np.ndarray]],
+        ] = {}
 
     def get_or_compute(
         self,
@@ -67,9 +71,17 @@ class FeatureCache:
             "dataset_fingerprint": _dataset_fingerprint(records),
         }
         cache_path = self.cache_dir / f"{feature_name}.npz"
+        memory_entry = self._memory_cache.get(cache_path)
+        if memory_entry is not None and memory_entry[0] == expected_metadata:
+            LOGGER.info("Using in-memory %s reference descriptors", feature_name)
+            return {
+                image_id: descriptor.copy()
+                for image_id, descriptor in memory_entry[1].items()
+            }
         cached = self._read(cache_path, expected_metadata, set(record_ids))
         if cached is not None:
             LOGGER.info("Using cached %s reference descriptors", feature_name)
+            self._memory_cache[cache_path] = (expected_metadata, cached)
             return cached
 
         descriptors: dict[str, np.ndarray] = {}
@@ -111,6 +123,7 @@ class FeatureCache:
             raise RuntimeError("Reference dataset changed while descriptors were computed")
 
         self._write(cache_path, expected_metadata, descriptors)
+        self._memory_cache[cache_path] = (expected_metadata, descriptors)
         return descriptors
 
     def _read(

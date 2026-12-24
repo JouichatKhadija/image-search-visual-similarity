@@ -6,6 +6,7 @@ import pytest
 from image_search.shape_similarity import (
     estimate_shape_distance_scale,
     shape_distance,
+    shape_distances,
 )
 
 
@@ -21,6 +22,26 @@ def test_shape_distance_is_zero_for_identical_descriptors():
         )
         == 0.0
     )
+
+
+def test_shape_distances_matches_pairwise_distances():
+    query = np.array([1.0, 2.0], dtype=np.float32)
+    references = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+    scale = np.array([1.0, 2.0], dtype=np.float32)
+
+    vectorized = shape_distances(
+        query,
+        references,
+        feature_scale=scale,
+    )
+    pairwise = np.array(
+        [
+            shape_distance(query, reference, feature_scale=scale)
+            for reference in references
+        ]
+    )
+
+    assert vectorized == pytest.approx(pairwise)
 
 
 def test_shape_distance_standardizes_moments_by_reference_scales():

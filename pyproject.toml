@@ -8,6 +8,9 @@ dependencies = [
     "numpy",
     "opencv-python",
     "streamlit",
+    "fastapi",
+    "uvicorn",
+    "python-multipart",
 ]
 
 [project.optional-dependencies]

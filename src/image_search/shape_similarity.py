@@ -57,3 +57,33 @@ def shape_distance(
     if scale.shape != query.shape or np.any(scale <= 0):
         raise ValueError("Feature scale must match descriptors and be positive")
     return float(np.linalg.norm((query - reference) / scale))
+
+
+def shape_distances(
+    query_descriptor: np.ndarray,
+    reference_descriptors: np.ndarray,
+    *,
+    feature_scale: np.ndarray,
+) -> np.ndarray:
+    """Vectorize standardized Euclidean distance across reference descriptors."""
+    query = _validate_descriptor(query_descriptor, "Query")
+    if not isinstance(reference_descriptors, np.ndarray):
+        raise TypeError("Reference descriptors must be a NumPy array")
+    if reference_descriptors.ndim != 2 or reference_descriptors.shape[1] == 0:
+        raise ValueError("Reference descriptors must be a non-empty 2D array")
+    if (
+        not np.issubdtype(reference_descriptors.dtype, np.number)
+        or np.iscomplexobj(reference_descriptors)
+    ):
+        raise ValueError("Reference descriptors must contain real numeric values")
+    references = reference_descriptors.astype(np.float64, copy=False)
+    if not np.isfinite(references).all():
+        raise ValueError("Reference descriptors must contain only finite values")
+    if query.shape[0] != references.shape[1]:
+        raise ValueError(
+            "Query and reference descriptors must have the same feature shape"
+        )
+    scale = _validate_descriptor(feature_scale, "Feature scale")
+    if scale.shape != query.shape or np.any(scale <= 0):
+        raise ValueError("Feature scale must match descriptors and be positive")
+    return np.linalg.norm((references - query) / scale, axis=1)

@@ -29,3 +29,6 @@ dist/
 *.egg-info/
 .DS_Store
 Thumbs.db
+
+node_modules/
+.vscode/

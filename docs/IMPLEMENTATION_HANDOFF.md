@@ -2,11 +2,11 @@
 
 ## Status
 
-The shared image-input pipeline, local Caltech-101 split preparation, and shape
-descriptor branch are implemented. Color retrieval, ranking, the Streamlit
-workflow, and end-to-end evaluation remain unfinished. The Streamlit entry
-point is still a placeholder; the application is not yet a working retrieval
-system.
+The shared image-input pipeline, local Caltech-101 split preparation, shape
+descriptor branch, normalized HSV color retrieval, stable Top-K ranking, and
+the React/FastAPI workflow are implemented. Color-only and shape-only searches
+remain available, and the optional combined search fuses both descriptor
+rankings at equal weight.
 
 ## Implemented components
 
@@ -33,11 +33,18 @@ system.
   standard deviation in the reference descriptors. The scale must be fitted
   from references once and reused for all query comparisons; a smaller distance
   means a closer match.
+- `src/image_search/score_fusion.py` converts color and shape distances to
+  tie-aware percentile ranks and averages them equally, avoiding direct
+  comparisons between raw scores with different scales.
 - `src/image_search/evaluation.py` calculates label-based Top-K accuracy and
   micro-averaged Precision@K.
 - `scripts/evaluate_shape_retrieval.py` compares the current Hu baseline with
   the Fourier descriptor on the fixed local split and reports contour
   diagnostics.
+- `scripts/evaluate_retrieval.py` evaluates all supported Color histogram
+  metrics, the Shape mode, and combined rank fusion on the same
+  query/reference split, reports relevance and query runtime, and optionally
+  writes JSON.
 - `scripts/prepare_caltech101.py` creates a deterministic, disjoint
   query/reference split, with five queries per category by default.
 
@@ -47,6 +54,61 @@ extractor uses the border-LAB mask when valid and otherwise converts to
 grayscale for the Otsu fallback. Reference descriptors are cached with
 foreground and Fourier parameters in the cache key; missing shape descriptors
 are skipped rather than fabricated.
+
+## Color metric selection
+
+The application uses Bhattacharyya distance as the primary Color metric.
+Bhattacharyya is a bounded distance for normalized histograms: zero means
+identical distributions and a larger value means a less similar distribution.
+The evaluation script compares it with histogram intersection, correlation,
+and Chi-square on the same query/reference split. It reports the ranking
+metrics and runtime for every candidate, so the primary metric can be
+reproduced and reviewed without changing the application.
+
+The current implementation keeps Bhattacharyya as the application default
+because it directly measures distance between normalized distributions and
+has a clear lower-is-better interpretation. The script's `--color-metrics`
+option can restrict the experiment to selected candidates.
+
+## Real-dataset evaluation results
+
+The fixed 510-query / 8,634-reference Caltech-101 split was evaluated with
+the generated `evaluation-report.json`. No query or reference descriptors were
+missing. Relevance means that query and reference folder labels match.
+
+| Method | Top-1 | Top-5 | Top-10 | Precision@5 | Precision@10 | Mean query time |
+|---|---:|---:|---:|---:|---:|---:|
+| HSV + Bhattacharyya | 19.61% | 32.75% | 40.98% | 13.69% | 11.41% | 0.087s |
+| HSV + intersection | 19.41% | 31.76% | 38.43% | 12.51% | 10.76% | 0.060s |
+| HSV + correlation | 17.06% | 27.45% | 31.96% | 10.67% | 8.90% | 0.102s |
+| HSV + Chi-square | 11.18% | 20.78% | 26.47% | 7.84% | 6.39% | 0.114s |
+| Border-LAB + Fourier shape | 11.96% | 21.76% | 27.45% | 8.59% | 7.20% | 0.058s |
+| Equal-weight Color + Shape rank fusion | 17.45% | 29.02% | 35.69% | 12.82% | 10.86% | 0.111s |
+
+Bhattacharyya achieved the best Top-K and Precision@K metrics among the four
+tested Color metrics, while intersection was within 0.20 percentage points at
+Top-1 and was faster on this run. Bhattacharyya is retained as the application
+default because it gave the strongest overall relevance and has a direct,
+bounded lower-is-better interpretation. Color retrieval outperformed Shape
+and equal-weight combined retrieval on this dataset at every reported cutoff.
+Fusion demonstrates how both descriptors can be used in a single search, but
+it does not improve the measured category relevance over Color alone on this
+split. The combined score is a rank-fusion score between 0 and 1, with lower
+values meaning a closer combined rank.
+
+The reported runtime is query-only after reference descriptors were cached and
+precomputed. It excludes the initial descriptor-cache build. Shape was fastest
+on mean query time; combined search costs slightly more than Color because it
+calculates both descriptors. These measurements are reproducible with
+`uv run python scripts/evaluate_retrieval.py --output evaluation-report.json`.
+
+The local Caltech-101 split contains a `strawberry` class but no orange-fruit
+class. This is a dataset limitation, not a feature of the ranker: a query can
+only return images present in the reference collection. Add labeled orange
+reference images to `data/reference/orange/` before expecting orange examples
+in the results. Even with those examples, handcrafted global color and contour
+features compare appearance; they do not recognize object identity or
+guarantee that every result depicts the same semantic object.
 
 ## Dataset preparation and verification
 
@@ -184,22 +246,13 @@ The full current suite was run with:
 uv run pytest
 ```
 
-Result: **52 passed**.
+Result: **82 passed**.
 
-## Remaining work and next stage
+## Local dataset execution
 
-1. Review remaining Fourier-retrieval failure cases. Treat results as
-   exploratory because descriptor selection was evaluated on the fixed query
-   split; do not tune on or alter that split.
-2. Implement and test normalized HSV histogram extraction and its selected
-   histogram comparison metric.
-3. Implement shared score ordering and Top-K selection with explicit score
-   direction for both retrieval modes.
-4. Integrate both branches, reference caching, input/error handling, and query
-   timing into the Streamlit workflow.
-5. Agree on and document the relevance-evaluation protocol, then evaluate both
-   retrieval modes on the same query set and report runtime, strengths,
-   limitations, and failure cases.
-6. Add end-to-end tests for both retrieval modes and the user workflow. The
-   existing Streamlit entry point is not yet runnable as a retrieval
-   application.
+The repository intentionally excludes the Caltech-101 archive, extracted
+source, generated query/reference split, and feature cache. The generated
+`evaluation-report.json` is included for the completed real-dataset run.
+To reproduce it, prepare the local split using `docs/DATASET_HANDOFF.md`, then
+run the command above. The final academic report should include representative
+failure cases and the known limitations described above.
