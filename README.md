@@ -1,19 +1,17 @@
 # Image Search by Visual Similarity
 
 An academic Computer Vision project to develop and evaluate a local content-based
-image retrieval (CBIR) application. The intended system searches a reference
-collection using visual descriptors and a local object-category classifier.
+image retrieval (CBIR) application. The system searches a reference collection
+using handcrafted color and shape descriptors.
 
-> **Project status:** Shared loading, preprocessing, descriptor caching, color
-> and shape retrieval, semantic category filtering, and Top-K selection are
-> implemented. The React interface uses a local FastAPI backend.
+> **Project status:** Both retrieval modes work end to end on Caltech-101, in a
+> Streamlit interface and in a React interface backed by a local FastAPI
+> server. Each requirement is linked to its code and tests in
+> [docs/REQUIREMENTS_TRACEABILITY.md](./docs/REQUIREMENTS_TRACEABILITY.md).
 
 ## Objectives
 
-- Develop explainable, classical color and shape retrieval, separately and
-  together.
-- Offer local semantic category retrieval for queries such as cups, cats, and
-  other ImageNet classes.
+- Develop explainable, classical color and shape retrieval as separate modes.
 - Apply consistent preprocessing to query and reference images.
 - Precompute and reuse reference descriptors.
 - Rank matches and present Top-K results with filenames and scores.
@@ -25,45 +23,30 @@ collection using visual descriptors and a local object-category classifier.
 - **Color search:** convert images to HSV, calculate a normalized 8 x 8 x 8
   histogram, and compare it with Bhattacharyya distance.
 - **Shape search:** estimate foreground from border-color contrast in LAB,
-  fall back to grayscale Otsu when the mask is unusable, and describe the
-  selected contour with a normalized Fourier descriptor. In the interactive
-  app, first restrict candidates to the locally recognized category, then rank
-  that category by shape distance. Signed log-scaled Hu Moments remain
-  implemented as a measured baseline.
-- **Combined descriptor evaluation (backend only):** calculate color histograms only over the selected
-  foreground contour when available, then rank references independently by
-  foreground-color distance and shape distance. Convert both rankings to
-  tie-aware percentiles and average them equally. If no usable contour is
-  available, use the full-image color histogram. The resulting score is
-  between 0 and 1; lower is better.
-- **Recherche similaire:** run a local MobileNetV2 ImageNet classifier, identify the
-  most likely category, and rank only images from the matching local dataset
-  folder. If that category is absent, return no results rather than unrelated
-  images. The 14 MB ONNX model and label file are downloaded once into
-  `.cache/models/` from the pinned
-  [onnx-community model revision](https://huggingface.co/onnx-community/mobilenet_v2_1.0_224/tree/c5903ea5f5bb219f02c85a778af0fedf14f502d8);
+  fall back to grayscale Otsu when the mask is unusable, and select the largest
+  external contour. Describe it with Hu moments or with a normalized Fourier
+  descriptor (the default, because it scored higher), then compare descriptors
+  with a standardized Euclidean distance. Images without a reliable contour are
+  flagged and skipped.
+- **Comparison:** run both modes on the same query and show the two rankings
+  side by side. Scores of the two modes are never mixed.
+- **Visual explanations:** show the dominant histogram colors and trace the
+  measured contour on the query and on each result.
+- **Combined descriptor evaluation (backend only):** average the tie-aware rank
+  percentiles of foreground color and shape. It is an experiment, not a mode of
+  the interfaces.
+- **Neural extension (disabled by default):** a pretrained MobileNetV2
+  classifier can restrict a search to one predicted category. Deep learning and
+  object recognition are outside the project scope, so neither Color nor Shape
+  uses it. Set `IMAGE_SEARCH_ENABLE_EXTENSIONS=1` before starting an interface
+  to display it. Its first use downloads a 14 MB model into `.cache/models/`;
   query images are never sent to the model host.
 - **Shared workflow:** load and validate images, preprocess consistently, cache
   reference descriptors, compare and rank results, and display a result gallery
   with scores and query runtime.
 
-Color retrieval uses a normalized HSV histogram and Bhattacharyya distance.
-Shape retrieval uses border-LAB foreground segmentation with grayscale Otsu
-fallback and a normalized contour Fourier descriptor. Results and known
-limitations are recorded in
+Results and known limitations are recorded in
 [docs/IMPLEMENTATION_HANDOFF.md](./docs/IMPLEMENTATION_HANDOFF.md).
-
-Color-only search remains available as a full-dataset baseline. Shape search
-uses the local classifier to avoid ranking unrelated categories, then compares
-Fourier contours inside the selected category. The standalone shape evaluation
-script still measures unfiltered contour descriptors across the full dataset.
-The combined descriptor mode remains available for backend evaluation but is
-no longer offered in the user interface.
-Recherche similaire uses a pretrained ImageNet classifier, but can retrieve
-only categories represented in the local reference collection. This Caltech-101
-split has `cup`, `wild_cat`, `Leopards`, and `strawberry` folders, but no
-`apple` or `telescope` folder. Add reference images under a matching category
-folder to search those objects.
 
 ## Implemented shared pipeline
 
@@ -91,6 +74,7 @@ folder to search those objects.
 - Python 3.13
 - OpenCV (`opencv-python`)
 - NumPy
+- Streamlit
 - FastAPI and Uvicorn
 - React and Vite
 - pytest
@@ -106,23 +90,29 @@ image-search-visual-similarity/
 │   └── reference/                 # Local reference collection (not included)
 ├── scripts/
 │   ├── evaluate_retrieval.py       # Color, Shape and combined evaluation
+│   ├── plot_evaluation.py          # Evaluation figures
 │   ├── evaluate_shape_retrieval.py # Reproducible shape comparison
 │   └── prepare_caltech101.py       # Reproducible local dataset split
 ├── docs/
 │   ├── DATASET_HANDOFF.md
 │   ├── IMPLEMENTATION_HANDOFF.md
+│   ├── REQUIREMENTS_TRACEABILITY.md
+│   ├── figures/                   # Generated evaluation figures
 │   └── Image_Search_by_Visual_Similarity.pdf
 ├── src/
 │   └── image_search/
 │       ├── __init__.py
-│       ├── app.py                 # Streamlit and retrieval workflows
+│       ├── app.py                 # Streamlit interface
 │       ├── color_features.py      # Normalized HSV histogram extraction
 │       ├── color_similarity.py    # Bhattacharyya color comparison
 │       ├── data.py                # Query/reference indexing and loading
+│       ├── explanation.py         # Visible colors and contour of an image
 │       ├── evaluation.py          # Class-label Top-K and precision metrics
 │       ├── feature_cache.py       # Reference descriptor cache
 │       ├── preprocessing.py       # Shared image preparation
 │       ├── ranking.py             # Stable sorting and Top-K selection
+│       ├── retrieval.py           # End-to-end retrieval workflow
+│       ├── semantic_features.py   # Optional extension, disabled by default
 │       ├── score_fusion.py        # Equal-weight combined color/shape ranking
 │       ├── shape_features.py      # Foreground, Hu and Fourier descriptors
 │       ├── shape_similarity.py    # Reference-standardized shape distance
@@ -130,19 +120,25 @@ image-search-visual-similarity/
 ├── web/                       # React/Vite user interface
 ├── src/api_server.py          # FastAPI search and image endpoints
 ├── tests/
+│   ├── browser/               # React and Streamlit tests in a real browser
+│   ├── test_api_server.py
 │   ├── test_app.py
 │   ├── test_color_features.py
 │   ├── test_color_similarity.py
 │   ├── test_data.py
 │   ├── test_evaluate_retrieval.py
 │   ├── test_evaluation.py
+│   ├── test_explanation.py
 │   ├── test_feature_cache.py
 │   ├── test_prepare_caltech101.py
 │   ├── test_preprocessing.py
 │   ├── test_ranking.py
+│   ├── test_real_dataset.py
 │   ├── test_score_fusion.py
+│   ├── test_semantic_features.py
 │   ├── test_shape_features.py
 │   ├── test_shape_similarity.py
+│   ├── test_streamlit_interface.py
 │   └── test_validation.py
 ├── .gitignore
 ├── demo.mjs
@@ -155,8 +151,8 @@ image-search-visual-similarity/
 `preprocessing.py` provides shared resizing and color-space preparation.
 `shape_features.py` estimates foreground by contrasting pixels with the median
 border color in LAB, then falls back to grayscale Otsu thresholding when that
-mask is unusable. The current shape evaluation uses a normalized contour
-Fourier descriptor; Hu moments remain available as a measured baseline.
+mask is unusable. Hu moments and the normalized contour Fourier descriptor are
+both selectable and both evaluated.
 `shape_similarity.py` compares descriptors. `color_features.py` and
 `color_similarity.py` provide normalized HSV histograms and Bhattacharyya
 distance. `ranking.py` orders scores and limits results to K.
@@ -258,42 +254,34 @@ dataset source, split, and settings used for experiments.
 
 ## Running the application
 
-### React interface
+Both interfaces offer Color, Shape, and side-by-side comparison, a choice of K,
+and a ranked gallery with filenames, scores, and query execution time.
 
-Start the FastAPI backend:
-
-```powershell
-uv run uvicorn api_server:app --app-dir src --host 127.0.0.1 --port 8000
-```
-
-Start the React interface in a second terminal:
-
-```powershell
-cd web
-npm install
-npm run dev
-```
-
-Open `http://127.0.0.1:5173`.
-
-### Previous Streamlit entry point
-
-Run the Streamlit application with:
+### Streamlit interface
 
 ```powershell
 uv run streamlit run src/image_search/app.py
 ```
 
-Select a query JPG/JPEG/PNG, choose Recherche similaire, Color, or Shape,
-set K, and search the configured reference directory. The interface displays
-the detected category, filenames, scores, ranked images, and query execution
-time.
+### React interface
 
-The React interface defaults to **Recherche similaire**. Its first use downloads the
-pretrained model and class labels into `.cache/models/`; subsequent queries run
-locally. A result list is restricted to the detected category's reference
-folder. If that category is missing, the interface explains that more local
-reference images are needed instead of showing unrelated classes.
+Build the interface once, then start the server:
+
+```powershell
+cd web
+npm install
+npm run build
+cd ..
+uv run uvicorn api_server:app --app-dir src --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000`. For interface development, keep the server
+running, start `npm run dev` in `web/`, and open `http://127.0.0.1:5173`.
+
+Reference descriptors are computed on the first run and reused from `.cache/`
+afterwards. The FastAPI server prepares them at startup. To use another
+collection, set `IMAGE_SEARCH_REFERENCE_DIR` before starting the server, or edit
+the folder field in Streamlit.
 
 To reproduce the shape-only descriptor comparison on the prepared local split:
 
@@ -301,9 +289,9 @@ To reproduce the shape-only descriptor comparison on the prepared local split:
 uv run python scripts/evaluate_shape_retrieval.py --contour-diagnostics
 ```
 
-This compares the current border-LAB foreground pipeline using Hu moments
-against the normalized Fourier contour descriptor. It requires the local
-reference and query split and does not change it.
+This compares Hu moments with the normalized Fourier contour descriptor on the
+same foreground contours. It requires the local reference and query split and
+does not change it.
 
 To compare all supported Color histogram metrics and evaluate both retrieval
 modes on the same prepared split:
@@ -313,10 +301,18 @@ uv run python scripts/evaluate_retrieval.py --output evaluation-report.json
 ```
 
 The script compares Bhattacharyya, intersection, correlation, and Chi-square,
-then evaluates the unfiltered Shape descriptor baseline and combined rank
-fusion. It reports Top-K accuracy, Precision@K,
-mean/median/p95 query runtime, and missing descriptors. The JSON report is
-written only when `--output` is provided.
+then evaluates both Shape descriptors and combined rank fusion. It reports
+Top-K accuracy, Precision@K, per-category accuracy, missing descriptors, and
+mean/median/p95 query runtime. Relevance uses all queries; runtime is measured
+sequentially on 100 evenly spaced queries (`--timing-queries`). The JSON report
+is written only when `--output` is provided.
+
+To regenerate the figures in `docs/figures/`:
+
+```powershell
+uv sync --all-groups --extra plots
+uv run python scripts/plot_evaluation.py
+```
 
 The completed Caltech-101 run is recorded in
 `evaluation-report.json`; the detailed metric table and interpretation are in
@@ -332,8 +328,19 @@ uv run pytest
 
 Tests cover validation, data indexing/loading, preprocessing, feature-cache
 reuse and refresh, color extraction/comparison, stable ranking, shape
-feature/distance modules, metric experiments, evaluation-report helpers, and
-complete color/shape retrieval workflows.
+feature/distance modules, metric experiments, evaluation-report helpers, the
+search API, the Streamlit interface, and complete color/shape retrieval
+workflows. `tests/test_real_dataset.py` runs on the prepared Caltech-101 split
+and is skipped when the dataset is absent.
+
+The browser tests drive React and Streamlit in Microsoft Edge and compare what
+is displayed with the API response. They need the prepared dataset and the
+built React interface, and start their own servers:
+
+```powershell
+npm install
+node --test tests/browser/interfaces.test.mjs
+```
 
 ## Contributors
 

@@ -5,8 +5,10 @@ import numpy as np
 
 from image_search.data import ImageRecord
 from scripts.evaluate_retrieval import (
+    _category_summary,
     _ranked_labels,
     _runtime_summary,
+    _timing_subset,
     build_report,
 )
 
@@ -46,14 +48,38 @@ def test_build_report_evaluates_all_color_metrics_and_shape(tmp_path):
         [reference],
         cache_dir=tmp_path / ".cache",
         color_metrics=("bhattacharyya", "intersection"),
+        shape_descriptors=("fourier", "hu"),
     )
 
     assert [item["mode"] for item in report["evaluations"]] == [
         "color",
         "color",
         "shape",
+        "shape",
         "combined",
+    ]
+    assert [item["shape_descriptor"] for item in report["evaluations"]] == [
+        None,
+        None,
+        "fourier",
+        "hu",
+        "fourier",
     ]
     assert report["evaluations"][0]["metrics"]["top_1_accuracy"] == 1.0
     assert report["evaluations"][2]["metrics"]["top_1_accuracy"] == 1.0
     assert report["evaluations"][3]["metrics"]["top_1_accuracy"] == 1.0
+    assert report["evaluations"][4]["metrics"]["top_1_accuracy"] == 1.0
+
+
+def test_category_summary_measures_each_query_category():
+    summary = _category_summary(
+        ["cat", "cat", "dog"],
+        [["cat", "dog"], ["dog", "dog"], ["cat", "dog"]],
+        cutoff=2,
+    )
+    assert summary == {"cat": 0.5, "dog": 1.0}
+
+
+def test_timing_subset_is_evenly_spaced_and_bounded():
+    assert _timing_subset(list(range(10)), 5) == [0, 2, 4, 6, 8]
+    assert _timing_subset([1, 2], 5) == [1, 2]

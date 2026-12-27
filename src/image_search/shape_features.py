@@ -1,5 +1,7 @@
 """Contour-based Hu-moment and Fourier shape feature extraction."""
 
+from dataclasses import dataclass
+
 import cv2
 import numpy as np
 
@@ -11,6 +13,18 @@ MORPHOLOGY_ITERATIONS = 2
 FOURIER_SAMPLE_COUNT = 128
 FOURIER_HARMONIC_COUNT = 16
 FOURIER_SIMPLIFICATION_FRACTION = 0.005
+SHAPE_DESCRIPTORS = ("fourier", "hu")
+CONTOUR_STRATEGIES = ("largest", "dual_polarity")
+DEFAULT_CONTOUR_STRATEGY = "largest"
+
+
+@dataclass(frozen=True)
+class ShapeContour:
+    """The primary contour chosen for one image and how it was obtained."""
+
+    points: np.ndarray
+    source: str
+    area_fraction: float
 
 
 def _validate_grayscale_image(image: np.ndarray) -> None:
@@ -170,24 +184,81 @@ def _descriptor_from_masks(masks: list[np.ndarray]) -> np.ndarray | None:
     return _hu_descriptor_from_contour(contour)
 
 
-def extract_shape_foreground_mask_from_bgr(
-    color_image: np.ndarray,
-) -> np.ndarray | None:
-    """Return a filled mask for the selected foreground contour."""
-    _validate_bgr_image(color_image)
-    grayscale_image = cv2.cvtColor(color_image, cv2.COLOR_BGR2GRAY)
-    color_mask = prepare_shape_mask_from_bgr(color_image)
-    if color_mask is None:
-        color_mask = prepare_shape_mask(grayscale_image)
-
-    contour = _select_primary_contour(
-        [color_mask, cv2.bitwise_not(color_mask)]
+def _largest_reliable_contour(mask: np.ndarray) -> np.ndarray | None:
+    """Return the largest external contour, or None when its area is unreliable."""
+    contours, _ = cv2.findContours(
+        mask,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_NONE,
     )
-    if contour is None:
+    if not contours:
+        return None
+    contour = max(contours, key=cv2.contourArea)
+    area_fraction = cv2.contourArea(contour) / mask.size
+    if not (
+        MIN_FOREGROUND_AREA_FRACTION
+        <= area_fraction
+        <= MAX_FOREGROUND_AREA_FRACTION
+    ):
+        return None
+    return contour
+
+
+def select_shape_contour_from_bgr(
+    color_image: np.ndarray,
+    *,
+    contour_strategy: str = DEFAULT_CONTOUR_STRATEGY,
+) -> ShapeContour | None:
+    """Segment the foreground and select its primary contour.
+
+    ``largest`` keeps the largest external contour of the foreground mask.
+    ``dual_polarity`` also examines the inverted mask and prefers contours that
+    do not touch the image frame. Both strategies return ``None`` when no
+    contour covers a plausible share of the image, so an unreliable image is
+    flagged instead of receiving a fabricated descriptor.
+    """
+    _validate_bgr_image(color_image)
+    if contour_strategy not in CONTOUR_STRATEGIES:
+        supported = ", ".join(CONTOUR_STRATEGIES)
+        raise ValueError(f"Unsupported contour strategy; choose one of: {supported}")
+
+    grayscale_image = cv2.cvtColor(color_image, cv2.COLOR_BGR2GRAY)
+    if int(grayscale_image.min()) == int(grayscale_image.max()):
         return None
 
-    foreground_mask = np.zeros(color_mask.shape, dtype=np.uint8)
-    cv2.drawContours(foreground_mask, [contour], -1, 255, cv2.FILLED)
+    source = "border_lab"
+    mask = prepare_shape_mask_from_bgr(color_image)
+    if mask is None:
+        source = "grayscale_otsu"
+        mask = prepare_shape_mask(grayscale_image)
+
+    if contour_strategy == "dual_polarity":
+        contour = _select_primary_contour([mask, cv2.bitwise_not(mask)])
+    else:
+        contour = _largest_reliable_contour(mask)
+    if contour is None:
+        return None
+    return ShapeContour(
+        points=contour,
+        source=source,
+        area_fraction=float(cv2.contourArea(contour) / mask.size),
+    )
+
+
+def extract_shape_foreground_mask_from_bgr(
+    color_image: np.ndarray,
+    *,
+    contour_strategy: str = DEFAULT_CONTOUR_STRATEGY,
+) -> np.ndarray | None:
+    """Return a filled mask for the selected foreground contour."""
+    selected = select_shape_contour_from_bgr(
+        color_image,
+        contour_strategy=contour_strategy,
+    )
+    if selected is None:
+        return None
+    foreground_mask = np.zeros(color_image.shape[:2], dtype=np.uint8)
+    cv2.drawContours(foreground_mask, [selected.points], -1, 255, cv2.FILLED)
     return foreground_mask
 
 
@@ -205,51 +276,45 @@ def extract_shape_features(grayscale_image: np.ndarray) -> np.ndarray | None:
     return _descriptor_from_masks([mask, cv2.bitwise_not(mask)])
 
 
-def extract_shape_features_from_bgr(color_image: np.ndarray) -> np.ndarray | None:
+def extract_shape_features_from_bgr(
+    color_image: np.ndarray,
+    *,
+    contour_strategy: str = DEFAULT_CONTOUR_STRATEGY,
+) -> np.ndarray | None:
     """Extract Hu features using border-color foreground segmentation.
 
     If the border-based mask is unusable, grayscale Otsu thresholding is used as
     a fallback. The color image must already use the shared preprocessing.
     """
-    _validate_bgr_image(color_image)
-    foreground_mask = extract_shape_foreground_mask_from_bgr(color_image)
-    if foreground_mask is None:
-        return None
-    contours, _ = cv2.findContours(
-        foreground_mask,
-        cv2.RETR_EXTERNAL,
-        cv2.CHAIN_APPROX_NONE,
+    selected = select_shape_contour_from_bgr(
+        color_image,
+        contour_strategy=contour_strategy,
     )
-    if not contours:
+    if selected is None:
         return None
-    return _hu_descriptor_from_contour(max(contours, key=cv2.contourArea))
+    return _hu_descriptor_from_contour(selected.points)
 
 
 def extract_shape_fourier_features_from_bgr(
     color_image: np.ndarray,
+    *,
+    contour_strategy: str = DEFAULT_CONTOUR_STRATEGY,
 ) -> np.ndarray | None:
     """Return a normalized contour Fourier descriptor from a preprocessed BGR image.
 
-    The descriptor uses the first 16 Fourier-magnitude harmonics of a uniformly
-    resampled contour. Magnitudes remove dependence on contour start point and
-    rotation; normalization by the non-DC spectrum removes scale.
+    The descriptor holds the magnitudes of harmonics 1 to 16, then -1 to -16, of
+    a uniformly resampled contour. A complex contour has a different coefficient
+    for each sign, and with OpenCV's contour orientation the main outline is
+    carried by harmonic -1. Magnitudes remove dependence on contour start point
+    and rotation; normalization by the non-DC spectrum removes scale.
     """
-    _validate_bgr_image(color_image)
-    grayscale_image = cv2.cvtColor(color_image, cv2.COLOR_BGR2GRAY)
-    if int(grayscale_image.min()) == int(grayscale_image.max()):
-        return None
-
-    foreground_mask = extract_shape_foreground_mask_from_bgr(color_image)
-    if foreground_mask is None:
-        return None
-    contours, _ = cv2.findContours(
-        foreground_mask,
-        cv2.RETR_EXTERNAL,
-        cv2.CHAIN_APPROX_NONE,
+    selected = select_shape_contour_from_bgr(
+        color_image,
+        contour_strategy=contour_strategy,
     )
-    if not contours:
+    if selected is None:
         return None
-    contour = max(contours, key=cv2.contourArea)
+    contour = selected.points
 
     perimeter = cv2.arcLength(contour, True)
     if cv2.contourArea(contour) <= 0 or perimeter <= 0:
@@ -295,7 +360,8 @@ def extract_shape_fourier_features_from_bgr(
     if not np.isfinite(scale) or scale <= 1e-12:
         return None
 
-    descriptor = np.abs(spectrum[1 : FOURIER_HARMONIC_COUNT + 1]) / scale
+    harmonics = np.arange(1, FOURIER_HARMONIC_COUNT + 1)
+    descriptor = np.abs(spectrum[np.concatenate((harmonics, -harmonics))]) / scale
     if not np.isfinite(descriptor).all():
         return None
     return descriptor.astype(np.float32)

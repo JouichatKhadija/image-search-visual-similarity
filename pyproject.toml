@@ -20,6 +20,7 @@ plots = [
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.2",
     "pytest",
 ]
 

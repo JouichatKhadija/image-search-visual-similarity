@@ -12,6 +12,7 @@ from image_search.data import (
     load_query_image,
     load_reference_image,
     load_reference_images,
+    scan_reference_images,
 )
 from image_search.validation import ImageValidationError
 
@@ -73,3 +74,13 @@ def test_reference_loader_rejects_missing_or_empty_dataset(tmp_path):
         load_reference_images(tmp_path / "missing")
     with pytest.raises(EmptyDatasetError, match="No supported reference images"):
         load_reference_images(tmp_path)
+
+
+def test_dataset_scan_reports_unsupported_files(tmp_path):
+    _write_image(tmp_path / "cups" / "cup.jpg")
+    (tmp_path / "cups" / "notes.txt").write_text("not an image", encoding="utf-8")
+
+    scan = scan_reference_images(tmp_path)
+
+    assert [record.image_id for record in scan.records] == ["cups/cup.jpg"]
+    assert scan.skipped_files == ["cups/notes.txt"]

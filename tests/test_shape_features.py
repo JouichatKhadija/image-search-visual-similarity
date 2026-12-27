@@ -11,6 +11,7 @@ from image_search.shape_features import (
     extract_shape_fourier_features_from_bgr,
     prepare_shape_mask,
     prepare_shape_mask_from_bgr,
+    select_shape_contour_from_bgr,
 )
 
 
@@ -82,13 +83,29 @@ def test_fourier_descriptor_is_rotation_and_translation_invariant():
     )
 
     assert original_descriptor is not None
-    assert original_descriptor.shape == (FOURIER_HARMONIC_COUNT,)
+    assert original_descriptor.shape == (2 * FOURIER_HARMONIC_COUNT,)
     assert np.isfinite(original_descriptor).all()
     assert np.allclose(original_descriptor, translated_descriptor, atol=0.01)
     assert np.allclose(original_descriptor, rotated_descriptor, atol=0.01)
 
 
-def test_fourier_descriptor_ignores_a_circular_background_touching_the_frame():
+def test_fourier_descriptor_keeps_harmonics_of_both_signs():
+    circle = np.full((200, 200, 3), 230, dtype=np.uint8)
+    cv2.circle(circle, (100, 100), 70, (20, 40, 60), -1)
+    ellipse = np.full((200, 200, 3), 230, dtype=np.uint8)
+    cv2.ellipse(ellipse, (100, 100), (80, 35), 0, 0, 360, (20, 40, 60), -1)
+
+    circle_descriptor = extract_shape_fourier_features_from_bgr(circle)
+    ellipse_descriptor = extract_shape_fourier_features_from_bgr(ellipse)
+
+    first_negative = FOURIER_HARMONIC_COUNT
+    assert circle_descriptor[first_negative] == pytest.approx(1, abs=0.01)
+    assert np.delete(circle_descriptor, first_negative).max() < 0.05
+    assert ellipse_descriptor[0] > 0.2
+    assert ellipse_descriptor[first_negative] < 0.98
+
+
+def test_dual_polarity_strategy_ignores_a_circular_background_touching_the_frame():
     size = 200
     object_mask = np.zeros((size, size), dtype=np.uint8)
     cv2.rectangle(object_mask, (55, 65), (87, 140), 255, -1)
@@ -101,8 +118,14 @@ def test_fourier_descriptor_ignores_a_circular_background_touching_the_frame():
     reference = np.full((size, size, 3), (190, 190, 190), dtype=np.uint8)
     reference[object_mask > 0] = (20, 20, 20)
 
-    query_descriptor = extract_shape_fourier_features_from_bgr(query)
-    reference_descriptor = extract_shape_fourier_features_from_bgr(reference)
+    query_descriptor = extract_shape_fourier_features_from_bgr(
+        query,
+        contour_strategy="dual_polarity",
+    )
+    reference_descriptor = extract_shape_fourier_features_from_bgr(
+        reference,
+        contour_strategy="dual_polarity",
+    )
 
     assert query_descriptor is not None
     assert reference_descriptor is not None
@@ -142,3 +165,33 @@ def test_color_shape_extraction_rejects_invalid_inputs():
         prepare_shape_mask_from_bgr(np.zeros((10, 10, 3), dtype=np.float32))
     with pytest.raises(ValueError, match="three-channel BGR"):
         extract_shape_fourier_features_from_bgr(np.zeros((10, 10), dtype=np.uint8))
+
+
+def test_primary_contour_is_the_largest_reliable_one():
+    image = np.full((100, 140, 3), (190, 190, 190), dtype=np.uint8)
+    cv2.rectangle(image, (10, 10), (25, 25), (20, 40, 220), -1)
+    cv2.rectangle(image, (50, 30), (110, 80), (20, 40, 220), -1)
+
+    selected = select_shape_contour_from_bgr(image)
+
+    assert selected is not None
+    assert selected.source == "border_lab"
+    assert cv2.boundingRect(selected.points) == (50, 30, 61, 51)
+    assert selected.area_fraction == pytest.approx(60 * 50 / 14000)
+
+
+def test_unreliably_small_contours_are_flagged_instead_of_described():
+    image = np.full((200, 200, 3), (190, 190, 190), dtype=np.uint8)
+    cv2.rectangle(image, (100, 100), (104, 104), (20, 40, 220), -1)
+
+    assert select_shape_contour_from_bgr(image) is None
+    assert extract_shape_features_from_bgr(image) is None
+    assert extract_shape_fourier_features_from_bgr(image) is None
+
+
+def test_contour_selection_rejects_unknown_strategies():
+    with pytest.raises(ValueError, match="contour strategy"):
+        select_shape_contour_from_bgr(
+            np.zeros((10, 10, 3), dtype=np.uint8),
+            contour_strategy="unknown",
+        )
