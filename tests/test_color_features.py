@@ -64,3 +64,17 @@ def test_extract_color_features_rejects_invalid_bins():
     image = np.zeros((2, 2, 3), dtype=np.uint8)
     with pytest.raises(ValueError, match="positive integers"):
         extract_color_features(image, bins=(8, 8, 0))
+
+
+@pytest.mark.parametrize(
+    ("mask", "error"),
+    [
+        ("mask", TypeError),
+        (np.zeros((2, 2), dtype=np.uint8), ValueError),
+        (np.ones((4, 4), dtype=np.float32), ValueError),
+        (np.zeros((4, 4), dtype=np.uint8), ValueError),
+    ],
+)
+def test_color_histogram_rejects_unusable_masks(mask, error):
+    with pytest.raises(error):
+        extract_color_features(np.zeros((4, 4, 3), dtype=np.uint8), mask=mask)

@@ -6,8 +6,10 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +26,19 @@ DescriptorExtractor = Callable[[ImageRecord], np.ndarray | None]
 class FeatureCache:
     """Persist numeric reference descriptors and reuse them when inputs are unchanged."""
 
-    def __init__(self, cache_dir: str | Path = ".cache") -> None:
+    def __init__(
+        self,
+        cache_dir: str | Path = ".cache",
+        *,
+        max_workers: int = 1,
+    ) -> None:
+        if isinstance(max_workers, bool) or not isinstance(max_workers, int):
+            raise TypeError("max_workers must be an integer")
+        if max_workers < 1:
+            raise ValueError("max_workers must be positive")
         self.cache_dir = Path(cache_dir)
+        self.max_workers = max_workers
+        self._lock = threading.RLock()
         self._memory_cache: dict[
             Path,
             tuple[dict[str, Any], dict[str, np.ndarray]],
@@ -39,7 +52,37 @@ class FeatureCache:
         parameters: Mapping[str, Any],
         extractor: DescriptorExtractor,
     ) -> dict[str, np.ndarray]:
-        """Return descriptors keyed by image ID, computing and caching on a miss."""
+        """Return descriptors keyed by image ID, computing and caching on a miss.
+
+        Concurrent callers wait for one computation instead of repeating it.
+        """
+        with self._lock:
+            return self._get_or_compute(
+                records,
+                feature_name=feature_name,
+                parameters=parameters,
+                extractor=extractor,
+            )
+
+    def _extract_all(
+        self,
+        records: Sequence[ImageRecord],
+        extractor: DescriptorExtractor,
+    ) -> list[np.ndarray | None]:
+        """Extract descriptors in record order, optionally with several threads."""
+        if self.max_workers == 1 or len(records) < 2:
+            return [extractor(record) for record in records]
+        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            return list(executor.map(extractor, records))
+
+    def _get_or_compute(
+        self,
+        records: Sequence[ImageRecord],
+        *,
+        feature_name: str,
+        parameters: Mapping[str, Any],
+        extractor: DescriptorExtractor,
+    ) -> dict[str, np.ndarray]:
         if not _FEATURE_NAME_PATTERN.fullmatch(feature_name):
             raise ValueError(
                 "feature_name must contain only letters, numbers, dots, underscores, "
@@ -86,8 +129,11 @@ class FeatureCache:
 
         descriptors: dict[str, np.ndarray] = {}
         descriptor_shape: tuple[int, ...] | None = None
-        for record in records:
-            descriptor = extractor(record)
+        for record, descriptor in zip(
+            records,
+            self._extract_all(records, extractor),
+            strict=True,
+        ):
             if descriptor is None:
                 LOGGER.warning(
                     "No %s descriptor produced for reference image %s",
@@ -215,9 +261,12 @@ def _dataset_fingerprint(records: Sequence[ImageRecord]) -> str:
     """Fingerprint image IDs and file metadata for cache invalidation."""
     manifest: list[dict[str, int | str]] = []
     for record in records:
-        if not record.path.is_file():
-            raise FileNotFoundError(f"Reference image disappeared: {record.path}")
-        stat = record.path.stat()
+        try:
+            stat = record.path.stat()
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(
+                f"Reference image disappeared: {record.path}"
+            ) from exc
         manifest.append(
             {
                 "image_id": record.image_id,

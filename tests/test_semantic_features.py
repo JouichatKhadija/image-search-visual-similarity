@@ -20,15 +20,15 @@ def test_semantic_target_maps_mug_predictions_to_local_cup_category():
     target = resolve_semantic_target(probabilities, labels, {"cup", "watch"})
 
     assert target.category == "cup"
-    assert target.display_name == "tasse"
+    assert target.display_name == "cup"
     assert target.folder_label == "cup"
 
 
 @pytest.mark.parametrize(
     ("label", "category", "display_name"),
     [
-        ("Granny Smith", "apple", "pomme"),
-        ("telescope, radio reflector", "telescope", "télescope"),
+        ("Granny Smith", "apple", "apple"),
+        ("telescope, radio reflector", "telescope", "telescope"),
     ],
 )
 def test_semantic_target_reports_supported_concept_without_local_images(

@@ -2,16 +2,16 @@
 
 ## Status
 
-The shared image-input pipeline, local Caltech-101 split preparation, shape
-descriptor branch, normalized HSV color retrieval, stable Top-K ranking, and
-the React/FastAPI workflow are implemented. Color-only and shape-only searches
-remain available, as does optional equal-weight color/shape fusion. Interactive
-Forme search first filters by the locally recognized category. The React
-interface offers Couleur, Forme, and Recherche similaire. The last mode
-classifies the query locally and restricts results to the detected category's
-reference folder. Forme uses that category gate first, then ranks the matching
-references by Fourier contour distance. Combined descriptor ranking remains
-backend-only.
+Color and Shape retrieval work end to end on the local Caltech-101 split, in a
+Streamlit interface and in a React/FastAPI interface. Both modes compare the
+query with every usable reference image and rely only on handcrafted
+descriptors. The interfaces can also run both modes on one query and show the
+rankings side by side.
+
+A MobileNetV2 category classifier remains in the code as an optional extension.
+It is outside the project scope, is never called by Color or Shape, and is
+hidden and refused unless `IMAGE_SEARCH_ENABLE_EXTENSIONS=1` is set. Combined
+descriptor ranking remains backend-only.
 
 ## Implemented components
 
@@ -23,16 +23,24 @@ backend-only.
 - `src/image_search/preprocessing.py` applies shared aspect-preserving resizing
   to a maximum dimension of 512 pixels, then prepares HSV or grayscale
   representations.
+- `src/image_search/retrieval.py` runs the complete workflow without depending
+  on an interface: preprocessing, extraction, cached references, comparison,
+  ranking, timing, and the list of skipped references.
+- `src/image_search/explanation.py` exposes the dominant histogram colors and
+  the measured contour for display. It never influences ranking.
+- `src/image_search/app.py` (Streamlit) and `src/api_server.py` with `web/`
+  (React) present the results.
 - `src/image_search/feature_cache.py` stores numeric descriptors under
   `.cache/`, keyed by feature identity, parameters, and a reference-dataset
   fingerprint. Cache writes are atomic.
 - `src/image_search/shape_features.py` estimates background color as the median
   LAB color in 5% image-border strips, thresholds color distance with Otsu,
   closes small gaps, and extracts a normalized contour Fourier descriptor
-  from the largest external contour. It also retains signed log-scaled Hu
-  Moments as a measured baseline. If the color mask is unusable, extraction
-  falls back to grayscale Otsu. Uniform images and degenerate contours produce
-  no descriptor (`None`).
+  from the largest external contour. Signed log-scaled Hu Moments of the same
+  contour are the second selectable descriptor. If the color mask is unusable, extraction
+  falls back to grayscale Otsu. Uniform images, and images whose
+  largest contour covers less than 0.2% or more than 95% of the frame, are
+  flagged and produce no descriptor (`None`).
 - `src/image_search/shape_similarity.py` calculates Euclidean distance between
   compatible finite descriptors after scaling each feature component by its
   standard deviation in the reference descriptors. The scale must be fitted
@@ -52,7 +60,7 @@ backend-only.
   the Fourier descriptor on the fixed local split and reports contour
   diagnostics.
 - `scripts/evaluate_retrieval.py` evaluates all supported Color histogram
-  metrics, the unfiltered Shape descriptor baseline, and combined rank fusion
+  metrics, both Shape descriptors, and combined rank fusion
   on the same query/reference split, reports relevance and query runtime, and
   optionally writes JSON.
 - `scripts/prepare_caltech101.py` creates a deterministic, disjoint
@@ -63,10 +71,8 @@ Query and reference images for the current shape path use the same sequence:
 extractor uses the border-LAB mask when valid and otherwise converts to
 grayscale for the Otsu fallback. Reference descriptors are cached with
 foreground and Fourier parameters in the cache key; missing shape descriptors
-are skipped rather than fabricated. In the interactive Forme workflow, the
-local category classifier narrows the candidate folder before this contour
-distance is calculated. The standalone shape evaluation script continues to
-measure unfiltered contour retrieval across the full dataset.
+are skipped rather than fabricated. The interfaces and the evaluation use the
+same search over the full reference collection.
 
 ## Color metric selection
 
@@ -86,49 +92,56 @@ option can restrict the experiment to selected candidates.
 ## Real-dataset evaluation results
 
 The fixed 510-query / 8,634-reference Caltech-101 split was evaluated with
-the generated `evaluation-report.json`. No query or reference descriptors were
-missing. Relevance means that query and reference folder labels match.
+`scripts/evaluate_retrieval.py`; the complete output is `evaluation-report.json`.
+Relevance means that query and reference folder labels match.
 
 | Method | Top-1 | Top-5 | Top-10 | Precision@5 | Precision@10 | Mean query time |
 |---|---:|---:|---:|---:|---:|---:|
-| HSV + Bhattacharyya | 19.61% | 32.75% | 40.98% | 13.69% | 11.41% | 0.087s |
-| HSV + intersection | 19.41% | 31.76% | 38.43% | 12.51% | 10.76% | 0.060s |
-| HSV + correlation | 17.06% | 27.45% | 31.96% | 10.67% | 8.90% | 0.102s |
-| HSV + Chi-square | 11.18% | 20.78% | 26.47% | 7.84% | 6.39% | 0.114s |
-| Border-LAB + Fourier shape | 11.96% | 21.76% | 27.45% | 8.59% | 7.20% | 0.058s |
-| Equal-weight Color + Shape rank fusion | 17.45% | 29.02% | 35.69% | 12.82% | 10.86% | 0.111s |
+| HSV + Bhattacharyya | 19.61% | 32.75% | 40.98% | 13.69% | 11.41% | 0.043s |
+| HSV + intersection | 19.41% | 31.76% | 38.43% | 12.51% | 10.76% | 0.024s |
+| HSV + correlation | 17.06% | 27.45% | 31.96% | 10.67% | 8.90% | 0.028s |
+| HSV + Chi-square | 11.18% | 20.78% | 26.47% | 7.84% | 6.39% | 0.030s |
+| Contour + Fourier | 15.69% | 23.73% | 31.37% | 10.08% | 8.80% | 0.012s |
+| Contour + Hu moments | 10.39% | 19.61% | 25.29% | 6.20% | 5.14% | 0.008s |
+| Combined rank fusion (Fourier) | 18.24% | 30.00% | 36.47% | 12.94% | 10.47% | 0.038s |
 
-Bhattacharyya achieved the best Top-K and Precision@K metrics among the four
-tested Color metrics, while intersection was within 0.20 percentage points at
-Top-1 and was faster on this run. Bhattacharyya is retained as the application
-default because it gave the strongest overall relevance and has a direct,
-bounded lower-is-better interpretation. Color retrieval outperformed Shape
-and equal-weight combined retrieval on this dataset at every reported cutoff.
-Fusion demonstrates how both descriptors can be used in a single search, but
-it does not improve the measured category relevance over Color alone on this
-split. The combined score is a rank-fusion score between 0 and 1, with lower
-values meaning a closer combined rank.
+![Accuracy by method](./figures/method-comparison.png)
 
-The reported runtime is query-only after reference descriptors were cached and
-precomputed. It excludes the initial descriptor-cache build. Shape was fastest
-on mean query time; combined search costs slightly more than Color because it
-calculates both descriptors. These measurements are reproducible with
-`uv run python scripts/evaluate_retrieval.py --output evaluation-report.json`.
+Every query and reference has a color descriptor. Shape has no reliable contour
+for 5 queries and 75 references: those queries count as failures, and those
+references are skipped and listed in the interfaces.
 
-The local Caltech-101 split contains `cup`, `wild_cat`, `Leopards`, and
-`strawberry` classes, but no `apple` or `telescope` class. A query can only
-return images present in the reference collection. For absent categories,
-semantic mode reports no matching images instead of substituting unrelated
-objects. Add labeled references under `data/reference/<category>/` before
-expecting results for a new category. The classifier is pretrained on
-ImageNet-1K and may misclassify unusual images; semantic mode should not be
-treated as perfect object recognition.
+Bhattacharyya is the primary Color metric because it has the best relevance at
+every cutoff and a direct interpretation: zero means identical histograms and
+larger values mean less similar ones. Fourier is the default Shape descriptor
+because it scores above Hu moments at every cutoff (exact McNemar test:
+p < 0.001, p = 0.044 and p = 0.007 for Top-1, Top-5 and Top-10). Color leads
+Fourier clearly at Top-5 and Top-10 (p < 0.001), not at Top-1 (p = 0.075).
+The metric and descriptor were compared on the same query set that is reported here, so the small gaps
+between close methods should not be over-interpreted.
 
-The user's mug screenshot was tested directly. The classifier selected the
-local `cup` category, and all ten returned images were from `data/reference/cup/`.
-This fixes the demonstrated mugs-versus-watches/motorbikes failure for that
-image. It is a targeted verification, not a full semantic-accuracy evaluation
-across every Caltech-101 query.
+Runtime covers preprocessing, extraction, comparison, and ranking for one query
+at a time, over 100 evenly spaced queries, once reference descriptors are in
+memory. The interfaces display a longer time, about 0.2 to 0.4 seconds, because they
+also check that the reference files have not changed since they were cached.
+
+### Strengths, limitations, and failure cases
+
+![Categories where one mode helps most](./figures/category-comparison.png)
+
+- **Color** works best when a category has a stable palette or photographic
+  setting (sunflower, pizza, car side). It fails when different objects share
+  colors, and it depends on lighting and background.
+- **Shape** works best for objects with a distinctive outline on a plain
+  background (brain, stegosaurus, scissors). It fails when segmentation merges
+  the object with its background or when the object touches the frame.
+- Each category has five queries, so category rates move in steps of 20 points
+  and are examples rather than precise estimates.
+
+![Successful and failed searches](./figures/retrieval-examples.png)
+
+The examples are the first query found for each situation in a fixed traversal
+of the query set, not a manual selection.
 
 ## Dataset preparation and verification
 
@@ -180,32 +193,22 @@ reference descriptors only, and is shared for all queries.
 The implemented correction estimates the background as the median LAB color
 in 5% border strips, applies Otsu thresholding to each pixel's distance from
 that color (LAB Euclidean distance clipped to 8-bit), and closes small mask
-gaps with a 3x3 elliptical kernel for two iterations. It compares both mask
-polarities, preferring the largest valid contour that does not touch the frame;
-when none exists, it uses the largest valid border-touching contour. Masks
-without a usable contour fall back to grayscale Otsu. This helps with cases
-where the subject is darker than a circular or irregular background, though
-classical border-color segmentation is still heuristic.
+gaps with a 3x3 elliptical kernel for two iterations. Unusable masks fall back
+to grayscale Otsu, and the largest external contour is selected.
 
-The optional combined mode now also calculates its HSV color histogram inside
-the selected foreground contour. If segmentation fails, its color descriptor
-falls back to the full prepared image. The separate Color mode remains a
-full-image histogram, as required for the descriptor comparison in the
-project specification.
-
-On the reported `binocular/image_0004.jpg` query, the updated combined search
-returns a binocular reference at rank 12 in the Top-20; the first 11 results
-are still other categories. This confirms the circular-pad background no
-longer fully determines the color descriptor, but also shows that handcrafted
-color and contour features do not reliably identify object categories. The
-result is improved for this failure case, not a guarantee of same-object
-retrieval.
+A second selection rule, `contour_strategy="dual_polarity"`, also examines the
+inverted mask and prefers contours that do not touch the frame. It handles dark
+objects on a circular background, but lowered Fourier Top-1 from 11.96% to
+7.84% on the full split, measured with positive harmonics only. It is therefore available in the code and not used by
+default.
 
 The final focused descriptor experiment resamples the selected contour at 128
 equal arc-length positions, simplifies contour noise using 0.5% of its
-perimeter, and uses the magnitudes of harmonics 1-16. The non-DC spectrum's
+perimeter, and used the magnitudes of harmonics 1-16. The non-DC spectrum's
 L2 norm normalizes scale; magnitude features are invariant to contour starting
-point and in-plane rotation.
+point and in-plane rotation. The table below records that experiment, before
+unreliable contours were flagged; the current results are in the evaluation
+table above.
 
 | Metric | Otsu Hu, raw | Otsu Hu, standardized | Border-LAB Hu, standardized | Border-LAB Fourier, standardized |
 |---|---:|---:|---:|---:|
@@ -225,7 +228,7 @@ Relevance means that query and reference folder labels match. Top-K accuracy is
 the fraction of all 510 queries with at least one same-label item among the
 first K. Precision@K is the total same-label results in those K positions
 divided by `510 * K`; queries with missing descriptors count as having no
-relevant results. No query or reference descriptors were missing in this run.
+relevant results. No descriptors were missing in that experiment.
 Reference IDs were not included in the query split.
 
 The Fourier descriptor improves every reported metric over the current
@@ -238,6 +241,23 @@ colors may still be segmented incorrectly. Simply rejecting border-touching
 contours was previously worse (5.29% Top-1 and 12.16% Top-5); improvement comes
 from foreground estimation and a more suitable contour descriptor, not
 border filtering.
+
+### Harmonics of both signs
+
+The contour is a complex signal, so harmonics `k` and `-k` are independent.
+OpenCV orients external contours so that the main outline falls in harmonic
+-1, which holds more than half of the contour energy for 91% of the queries
+and was dropped by the experiment above. The descriptor now keeps harmonics 1
+to 16 and -1 to -16 (32 values), with the same normalization and distance. The
+range was fixed before measuring, and no other variant was tried.
+
+| Fourier descriptor | Top-1 | Top-5 | Top-10 | Precision@5 | Precision@10 |
+|---|---:|---:|---:|---:|---:|
+| Harmonics 1 to 16 | 11.96% | 21.57% | 27.45% | 8.59% | 7.25% |
+| Harmonics -16 to 16, without 0 | **15.69%** | **23.73%** | **31.37%** | **10.08%** | **8.80%** |
+
+The gain is significant at Top-1 (p = 0.002) and Top-10 (p = 0.035), not at
+Top-5 (p = 0.21).
 
 To reproduce the comparison and diagnostics after preparing the split:
 
@@ -281,7 +301,7 @@ The full current suite was run with:
 uv run pytest
 ```
 
-Result: **82 passed**.
+Result: **185 passed**.
 
 ## Local dataset execution
 
@@ -289,5 +309,4 @@ The repository intentionally excludes the Caltech-101 archive, extracted
 source, generated query/reference split, and feature cache. The generated
 `evaluation-report.json` is included for the completed real-dataset run.
 To reproduce it, prepare the local split using `docs/DATASET_HANDOFF.md`, then
-run the command above. The final academic report should include representative
-failure cases and the known limitations described above.
+run the command above. Regenerate the figures with `scripts/plot_evaluation.py`.

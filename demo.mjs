@@ -53,7 +53,7 @@ async function search(chapter, buttonName) {
       (item) => item.url().includes('/api/search') && item.request().method() === 'POST',
       { timeout: 180000 },
     ),
-    page.getByRole('button', { name: 'Lancer la recherche' }).click(),
+    page.getByRole('button', { name: 'Search', exact: true }).click(),
   ]);
   if (!response.ok()) {
     throw new Error(`POST /api/search failed: HTTP ${response.status()} ${await response.text()}`);
@@ -61,43 +61,43 @@ async function search(chapter, buttonName) {
   await page.locator('.result-card').first().waitFor({ timeout: 120000 });
   await page.waitForTimeout(1000);
   const count = await page.locator('.result-card').count();
-  if (count !== 6) throw new Error(`${chapter} : 6 résultats attendus, ${count} obtenus`);
+  if (count !== 6) throw new Error(`${chapter}: expected 6 results, got ${count}`);
   await page.locator('.result-card').last().scrollIntoViewIfNeeded();
   await page.waitForTimeout(recordingStarted ? 1000 : 0);
-  console.log(`${chapter}: POST ${response.status()}, ${count} résultats.`);
+  console.log(`${chapter}: POST ${response.status()}, ${count} results.`);
 }
 
 try {
   const health = await fetch('http://127.0.0.1:5173/api/status');
-  if (!health.ok) throw new Error(`L’API ne répond pas: HTTP ${health.status}`);
+  if (!health.ok) throw new Error(`The API is not responding: HTTP ${health.status}`);
 
-  console.log('Prévalidation des deux modes avant la capture…');
+  console.log('Checking both modes before recording…');
   await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
   await page.locator('input[type=file]').setInputFiles(
     join(project, 'data', 'queries', 'accordion', 'image_0002.jpg'),
   );
-  await search('Prévalidation couleur', /Couleur/);
-  await search('Prévalidation forme', /Forme/);
+  await search('Color check', /^Color/);
+  await search('Shape check', /^Shape/);
 
   await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
   await page.screencast.start({ path: webm, size: { width: 1280, height: 720 } });
   recordingStarted = true;
   if ((await page.evaluate(() => document.visibilityState)) !== 'visible') {
-    throw new Error('Le navigateur de démonstration n’est pas visible.');
+    throw new Error('The demonstration browser is not visible.');
   }
   await page.screencast.showActions();
 
-  await page.screencast.showChapter('Ouvrir l’interface');
+  await page.screencast.showChapter('Open the interface');
   await page.waitForTimeout(1500);
 
-  await page.screencast.showChapter('Choisir une image');
+  await page.screencast.showChapter('Choose an image');
   await page.locator('input[type=file]').setInputFiles(
     join(project, 'data', 'queries', 'accordion', 'image_0002.jpg'),
   );
   await page.waitForTimeout(1500);
 
-  await search('Recherche par couleur', /Couleur/);
-  await search('Recherche par forme', /Forme/);
+  await search('Color search', /^Color/);
+  await search('Shape search', /^Shape/);
 
   await page.waitForTimeout(4000);
 } finally {
@@ -121,4 +121,4 @@ execFileSync(ffmpeg, [
   mp4,
 ], { stdio: 'inherit' });
 
-console.log(`Vidéo créée : ${mp4}`);
+console.log(`Video created: ${mp4}`);

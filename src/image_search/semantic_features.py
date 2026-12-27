@@ -52,12 +52,12 @@ _CATEGORY_ALIASES = {
     ),
 }
 _CATEGORY_DISPLAY_NAMES = {
-    "apple": "pomme",
-    "binocular": "jumelles",
-    "cup": "tasse",
-    "Leopards": "félin (léopard)",
-    "telescope": "télescope",
-    "wild_cat": "chat",
+    "apple": "apple",
+    "binocular": "binoculars",
+    "cup": "cup",
+    "Leopards": "leopard",
+    "telescope": "telescope",
+    "wild_cat": "cat",
 }
 
 

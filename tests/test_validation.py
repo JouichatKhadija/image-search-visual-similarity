@@ -6,6 +6,7 @@ import pytest
 
 from image_search.validation import (
     ImageValidationError,
+    decode_image_bytes,
     read_image,
     validate_image_path,
 )
@@ -44,3 +45,25 @@ def test_read_image_returns_color_array_and_rejects_unreadable_file(tmp_path):
     assert image.dtype == np.uint8
     with pytest.raises(ImageValidationError, match="unreadable or empty"):
         read_image(broken_path)
+
+
+@pytest.mark.parametrize("extension", [".jpg", ".jpeg", ".png"])
+def test_uploaded_images_are_decoded_like_files(tmp_path, extension):
+    path = _write_image(tmp_path / f"query{extension}")
+
+    decoded = decode_image_bytes(path.read_bytes(), path.name)
+
+    assert np.array_equal(decoded, read_image(path))
+
+
+@pytest.mark.parametrize(
+    ("data", "filename"),
+    [
+        (b"data", "query.gif"),
+        (b"", "query.png"),
+        (b"not an image", "query.jpg"),
+    ],
+)
+def test_invalid_uploads_are_rejected(data, filename):
+    with pytest.raises(ImageValidationError):
+        decode_image_bytes(data, filename)

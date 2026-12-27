@@ -103,8 +103,22 @@ def histogram_metric_scores(
         )
 
     if normalized_metric == "bhattacharyya":
-        coefficient = np.sum(np.sqrt(query * references), axis=1)
-        return np.sqrt(np.maximum(0.0, 1.0 - coefficient)).astype(np.float32)
+        # Same definition as OpenCV, in double precision so that identical
+        # histograms have a distance of zero despite float32 rounding.
+        query_roots = np.sqrt(query.astype(np.float64))
+        coefficient = np.sqrt(references.astype(np.float64)) @ query_roots
+        mass = np.sqrt(
+            query.sum(dtype=np.float64) * references.sum(axis=1, dtype=np.float64)
+        )
+        similarity = np.divide(
+            coefficient,
+            mass,
+            out=np.zeros_like(coefficient),
+            where=mass > 0,
+        )
+        distance = np.sqrt(np.maximum(0.0, 1.0 - similarity))
+        distance[distance < 1e-6] = 0.0
+        return distance.astype(np.float32)
     if normalized_metric == "intersection":
         return np.minimum(query, references).sum(axis=1).astype(np.float32)
     if normalized_metric == "correlation":

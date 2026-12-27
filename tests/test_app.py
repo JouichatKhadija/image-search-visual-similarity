@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-import image_search.app as retrieval_module
+import image_search.retrieval as retrieval_module
 from image_search.app import retrieve_images
 from image_search.data import ImageRecord
 
@@ -47,7 +47,12 @@ def test_complete_color_retrieval_workflow(tmp_path):
     ]
 
 
-def test_complete_shape_retrieval_workflow(tmp_path, monkeypatch):
+@pytest.mark.parametrize("shape_descriptor", ["fourier", "hu"])
+def test_shape_retrieval_compares_every_category_without_the_neural_extension(
+    tmp_path,
+    monkeypatch,
+    shape_descriptor,
+):
     query_path = tmp_path / "query.png"
     same_path = tmp_path / "same.png"
     different_path = tmp_path / "different.png"
@@ -55,35 +60,77 @@ def test_complete_shape_retrieval_workflow(tmp_path, monkeypatch):
     _write_image(same_path, rectangle=((30, 30), (70, 60)))
     _write_image(different_path, rectangle=((10, 35), (90, 65)))
 
-    query = cv2.imread(str(query_path), cv2.IMREAD_COLOR)
-    records = [
-        ImageRecord("different.png", different_path, "cup"),
-        ImageRecord("same.png", same_path, "cup"),
-    ]
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Shape search must not use the neural extension")
+
     monkeypatch.setattr(
-        retrieval_module,
-        "extract_semantic_features_from_bgr",
-        lambda image, *, model_cache_dir: np.array([0.9, 0.1], dtype=np.float32),
+        retrieval_module, "extract_semantic_features_from_bgr", forbidden
     )
-    monkeypatch.setattr(
-        retrieval_module,
-        "load_semantic_labels",
-        lambda model_cache_dir: {0: "coffee mug", 1: "watch"},
-    )
+    monkeypatch.setattr(retrieval_module, "load_semantic_labels", forbidden)
+
     response = retrieve_images(
-        query,
-        records,
+        cv2.imread(str(query_path), cv2.IMREAD_COLOR),
+        [
+            ImageRecord("different.png", different_path, "cup"),
+            ImageRecord("same.png", same_path, "watch"),
+        ],
         mode="shape",
         top_k=2,
+        shape_descriptor=shape_descriptor,
         cache_dir=tmp_path / ".cache",
     )
 
     assert response.mode == "shape"
-    assert response.query_label == "tasse"
+    assert response.query_label is None
+    assert response.compared_references == 2
     assert [result.image_id for result in response.results] == [
         "same.png",
         "different.png",
     ]
+
+
+def test_retrieval_reports_references_without_a_usable_descriptor(tmp_path):
+    query_path = tmp_path / "query.png"
+    uniform_path = tmp_path / "uniform.png"
+    broken_path = tmp_path / "broken.png"
+    _write_image(query_path, rectangle=((30, 30), (70, 60)))
+    _write_image(uniform_path)
+    broken_path.write_bytes(b"not an image")
+    query = cv2.imread(str(query_path), cv2.IMREAD_COLOR)
+    records = [
+        ImageRecord("broken.png", broken_path, None),
+        ImageRecord("query.png", query_path, None),
+        ImageRecord("uniform.png", uniform_path, None),
+    ]
+
+    shape = retrieve_images(
+        query, records, mode="shape", top_k=5, cache_dir=tmp_path / ".cache"
+    )
+    color = retrieve_images(
+        query, records, mode="color", top_k=5, cache_dir=tmp_path / ".cache"
+    )
+
+    assert shape.skipped_references == ["broken.png", "uniform.png"]
+    assert color.skipped_references == ["broken.png"]
+    assert color.compared_references == 2
+
+
+def test_retrieval_rejects_unknown_shape_descriptor(tmp_path):
+    with pytest.raises(ValueError, match="shape_descriptor"):
+        retrieve_images(
+            np.zeros((10, 10, 3), dtype=np.uint8),
+            [ImageRecord("one.png", tmp_path / "one.png", None)],
+            mode="shape",
+            top_k=1,
+            shape_descriptor="unknown",
+        )
+
+
+def test_neural_extension_is_disabled_by_default(monkeypatch):
+    monkeypatch.delenv(retrieval_module.EXTENSIONS_VARIABLE, raising=False)
+    assert not retrieval_module.extensions_enabled()
+    monkeypatch.setenv(retrieval_module.EXTENSIONS_VARIABLE, "1")
+    assert retrieval_module.extensions_enabled()
 
 
 def test_complete_combined_retrieval_ranks_matching_color_and_shape_first(tmp_path):
@@ -168,7 +215,7 @@ def test_semantic_retrieval_returns_only_the_detected_local_category(
     )
 
     assert response.mode == "semantic"
-    assert response.query_label == "tasse"
+    assert response.query_label == "cup"
     assert [result.image_id for result in response.results] == ["cup.png"]
 
 
@@ -198,11 +245,11 @@ def test_semantic_retrieval_does_not_return_other_categories_when_missing(
         cache_dir=tmp_path / ".cache",
     )
 
-    assert response.query_label == "pomme"
+    assert response.query_label == "apple"
     assert response.results == []
 
 
-def test_shape_retrieval_does_not_return_another_category_when_missing(
+def test_semantic_shape_extension_does_not_return_another_category_when_missing(
     tmp_path,
     monkeypatch,
 ):
@@ -224,12 +271,12 @@ def test_shape_retrieval_does_not_return_another_category_when_missing(
     response = retrieve_images(
         query,
         [ImageRecord("cup.png", cup_path, "cup")],
-        mode="shape",
+        mode="semantic_shape",
         top_k=5,
         cache_dir=tmp_path / ".cache",
     )
 
-    assert response.query_label == "pomme"
+    assert response.query_label == "apple"
     assert response.results == []
 
 

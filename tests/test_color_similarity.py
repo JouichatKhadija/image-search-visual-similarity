@@ -104,3 +104,37 @@ def test_vectorized_histogram_metrics_match_pairwise_scores():
             ]
         )
         assert vectorized == pytest.approx(pairwise, abs=1e-6)
+
+
+def test_vectorized_bhattacharyya_matches_opencv_and_is_zero_for_identical_images():
+    generator = np.random.default_rng(42)
+    histograms = generator.random((20, 512)).astype(np.float32)
+    histograms /= histograms.sum(axis=1, keepdims=True)
+
+    distances = histogram_metric_scores(
+        histograms[0],
+        histograms,
+        metric="bhattacharyya",
+    )
+
+    assert distances[0] == 0.0
+    assert np.allclose(
+        distances[1:],
+        [color_distance(histograms[0], reference) for reference in histograms[1:]],
+        atol=1e-5,
+    )
+
+
+@pytest.mark.parametrize(
+    "histogram",
+    [
+        np.zeros((2, 2), dtype=np.float32),
+        np.array([], dtype=np.float32),
+        np.array([1j, 0]),
+        np.array([np.nan, 1], dtype=np.float32),
+        np.array([-1, 2], dtype=np.float32),
+    ],
+)
+def test_color_distance_rejects_unusable_histograms(histogram):
+    with pytest.raises(ValueError):
+        color_distance(histogram, np.array([0.5, 0.5], dtype=np.float32))

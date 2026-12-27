@@ -230,3 +230,34 @@ def test_shape_features_use_common_preprocessing_and_reference_cache(tmp_path):
     assert first[records[0].image_id].shape == (7,)
     assert np.array_equal(first[records[0].image_id], second[records[0].image_id])
     assert calls == [records[0].image_id]
+
+
+def test_parallel_extraction_matches_sequential_extraction(tmp_path):
+    records = [
+        _record(tmp_path / "references" / f"{index}.jpg", f"{index}.jpg")
+        for index in range(20)
+    ]
+
+    def extractor(item):
+        index = int(item.image_id.split(".")[0])
+        return None if index == 7 else np.array([index, index * 2])
+
+    def compute(folder, max_workers):
+        return FeatureCache(tmp_path / folder, max_workers=max_workers).get_or_compute(
+            records,
+            feature_name="color",
+            parameters={},
+            extractor=extractor,
+        )
+
+    sequential = compute("one", 1)
+    parallel = compute("four", 4)
+
+    assert list(sequential) == list(parallel)
+    assert "7.jpg" not in parallel
+    assert all(np.array_equal(sequential[key], parallel[key]) for key in sequential)
+
+
+def test_feature_cache_rejects_invalid_worker_counts(tmp_path):
+    with pytest.raises(ValueError, match="positive"):
+        FeatureCache(tmp_path, max_workers=0)

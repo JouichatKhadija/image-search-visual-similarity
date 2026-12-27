@@ -44,6 +44,7 @@ from image_search.shape_similarity import (  # noqa: E402
 CURRENT_HU_PARAMETERS = {
     "max_dimension": 512,
     "foreground": "border_median_lab_otsu_with_grayscale_otsu_fallback",
+    "contour_selection": "largest_reliable_contour",
     "border_fraction": BORDER_FRACTION,
     "distance": "lab_l2_clipped_8bit",
     "threshold": "otsu",
@@ -59,6 +60,7 @@ FOURIER_PARAMETERS = {
     "contour_simplification_fraction": FOURIER_SIMPLIFICATION_FRACTION,
     "sample_count": FOURIER_SAMPLE_COUNT,
     "harmonic_count": FOURIER_HARMONIC_COUNT,
+    "harmonic_signs": "positive_and_negative",
     "normalization": "non_dc_spectrum_l2",
     "descriptor": "contour_fourier_magnitude",
 }

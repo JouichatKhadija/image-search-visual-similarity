@@ -38,3 +38,21 @@ def read_image(path: str | Path) -> np.ndarray:
     if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
         raise ImageValidationError(f"Image did not decode as a color image: {image_path}")
     return image
+
+
+def decode_image_bytes(data: bytes, filename: str) -> np.ndarray:
+    """Decode an uploaded image with the same rules as an image on disk."""
+    if Path(filename).suffix.lower() not in SUPPORTED_IMAGE_SUFFIXES:
+        supported = ", ".join(sorted(SUPPORTED_IMAGE_SUFFIXES))
+        raise ImageValidationError(
+            f"Unsupported image format for {filename}; supported formats: {supported}"
+        )
+    if not data:
+        raise ImageValidationError(f"Image is unreadable or empty: {filename}")
+    try:
+        image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except cv2.error as exc:
+        raise ImageValidationError(f"Could not read image {filename}: {exc}") from exc
+    if image is None or image.size == 0:
+        raise ImageValidationError(f"Image is unreadable or empty: {filename}")
+    return image
